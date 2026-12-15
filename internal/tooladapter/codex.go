@@ -45,8 +45,10 @@ func (CodexAdapter) DesktopApp() DesktopAppSpec {
 		BrowserFallbackURL: CodexBrowserURL,
 		SourceType:         "deb",
 		PackageName:        "chatgpt",
+		Command:            []string{"/usr/bin/chatgpt"},
+		Packages:           []string{"git"},
 		AllowedHTTPSHosts:  []string{"persistent.oaistatic.com"},
-		AllowedURLPrefixes: []string{"https://persistent.oaistatic.com/codex-app-prod/"},
+		AllowedURLPrefixes: []string{"https://persistent.oaistatic.com/codex-app-prod/linux/deb/"},
 		Integrity: IntegrityPolicy{
 			RequireStrongHash:      true,
 			StrongHashAlgorithms:   []string{"sha256", "sha512"},

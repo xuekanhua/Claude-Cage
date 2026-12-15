@@ -3802,5 +3802,7 @@
   "像素预算缩放": "Mise à l'échelle par budget de pixels",
   "已触发像素预算缩放": "Mise à l'échelle par budget active",
   "未触发缩放": "Non réduite",
-  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "Le canevas haute résolution est mis à l'échelle en douceur selon le budget de pixels afin de garder le défilement et les interactions fluides."
+  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "Le canevas haute résolution est mis à l'échelle en douceur selon le budget de pixels afin de garder le défilement et les interactions fluides.",
+  "在浏览器中打开": "Ouvrir dans le navigateur",
+  "在浏览器中打开 {0}": "Ouvrir {0} dans le navigateur"
 }

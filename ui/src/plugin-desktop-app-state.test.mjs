@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  builtinDesktopAppPages,
   derivePluginDesktopAppState,
   pluginNavigation,
   isDesktopAppSessionAllowedDuringJob,
   isOwnDesktopAppJob,
   isVMLifecycleJobRunning,
+  workspaceDesktopNavigation,
 } from "./plugin-desktop-app-state.mjs";
 
 test("another plugin desktop app install does not block Antigravity status polling, display, or session controls", () => {
@@ -133,4 +135,82 @@ test("container desktops remain visible but cannot open or poll, while ordinary 
   assert.equal(local.openPage, app);
   assert.deepEqual(local.desktopAppPages, [app]);
   assert.equal(local.pages[0].unsupported, undefined);
+});
+
+test("workspaceDesktopNavigation surfaces built-in Codex Desktop & Antigravity alongside Claude and deduplicates legacy plugins", () => {
+  const status = {
+    account_desktops_supported: true,
+    builtin_desktop_apps: [
+      {
+        tool_id: "codex",
+        plugin: "codex-app",
+        app_id: "codex",
+        title: "Codex Desktop",
+        browser_url: "https://chatgpt.com/codex",
+        multi_instance: false,
+      },
+      {
+        tool_id: "antigravity",
+        plugin: "antigravity-app",
+        app_id: "antigravity",
+        title: "Antigravity",
+        browser_url: "https://antigravity.google",
+        multi_instance: false,
+      },
+    ],
+  };
+  const legacyCodex = { key: "app:codex-app/codex", kind: "desktop-app", plugin: "codex-app", app: { id: "codex", title: "Codex" } };
+  const legacyAgy = { key: "app:antigravity-app/antigravity", kind: "desktop-app", plugin: "antigravity-app", app: { id: "antigravity", title: "Antigravity" } };
+  const thirdPartyApp = { key: "app:cursor-app/cursor", kind: "desktop-app", plugin: "cursor-app", app: { id: "cursor", title: "Cursor" } };
+  const pluginView = { key: "clock/main", plugin: "clock", view: { id: "main" }, title: "Clock" };
+
+  const nav = workspaceDesktopNavigation({
+    pluginPages: [legacyCodex, legacyAgy, thirdPartyApp, pluginView],
+    selected: "app:codex-app/codex",
+    status,
+  });
+
+  assert.deepEqual(
+    nav.builtinDesktopApps.map((p) => [p.key, p.title, p.browserUrl, p.builtin, p.multiInstance]),
+    [
+      ["app:codex-app/codex", "Codex Desktop", "https://chatgpt.com/codex", true, false],
+      ["app:antigravity-app/antigravity", "Antigravity", "https://antigravity.google", true, false],
+    ],
+  );
+  // Legacy codex-app & antigravity-app plugins are deduplicated from plugin pages; third-party apps & views stay.
+  assert.deepEqual(nav.pages.map((p) => p.key), ["app:cursor-app/cursor", "clock/main"]);
+  // Built-in Codex Desktop opens cleanly.
+  assert.equal(nav.openPage?.key, "app:codex-app/codex");
+  assert.equal(nav.openPage?.builtin, true);
+  // All supported desktop apps (built-in + third-party) participate in status polling.
+  assert.deepEqual(
+    nav.desktopAppPages.map((p) => p.key),
+    ["app:codex-app/codex", "app:antigravity-app/antigravity", "app:cursor-app/cursor"],
+  );
+});
+
+test("workspaceDesktopNavigation works without installed plugins and respects unsupported container environments", () => {
+  const builtins = builtinDesktopAppPages({});
+  assert.deepEqual(builtins.map((p) => p.key), ["app:codex-app/codex", "app:antigravity-app/antigravity"]);
+
+  const localNoPlugins = workspaceDesktopNavigation({
+    pluginPages: [],
+    selected: "app:antigravity-app/antigravity",
+    status: { account_desktops_supported: true },
+  });
+  assert.equal(localNoPlugins.openPage?.key, "app:antigravity-app/antigravity");
+  assert.equal(localNoPlugins.openPage?.browserUrl, "https://antigravity.google");
+  assert.equal(localNoPlugins.desktopAppPages.length, 2);
+
+  const unsupported = workspaceDesktopNavigation({
+    pluginPages: [],
+    selected: "app:antigravity-app/antigravity",
+    status: { account_desktops_supported: false },
+  });
+  assert.equal(unsupported.builtinDesktopApps.every((p) => p.unsupported), true);
+  assert.equal(unsupported.openPage, undefined);
+  assert.deepEqual(unsupported.desktopAppPages, []);
+  // Browser fallback URL remains available even when Guest Desktop Apps are unsupported.
+  assert.equal(unsupported.builtinDesktopApps[0].browserUrl, "https://chatgpt.com/codex");
+  assert.equal(unsupported.builtinDesktopApps[1].browserUrl, "https://antigravity.google");
 });

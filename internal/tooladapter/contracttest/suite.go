@@ -175,6 +175,122 @@ func runIdentityAndProvisioning(t *testing.T, adapter tooladapter.ToolAdapter) {
 	if err := ValidateIntegrityPolicy(id.ID, desktop); err != nil {
 		t.Error(err)
 	}
+	runDesktopArtifactIntegrity(t, id.ID, desktop)
+}
+
+func runDesktopArtifactIntegrity(t *testing.T, toolID string, desktop tooladapter.DesktopAppSpec) {
+	t.Helper()
+	if len(desktop.Command) == 0 {
+		t.Errorf("DesktopApp().Command must not be empty for %q", toolID)
+	}
+	sampleSHA256 := strings.Repeat("a", 64)
+	sampleSHA512 := strings.Repeat("b", 128)
+
+	// Arbitrary untrusted URL must always be rejected even with a valid SHA-256.
+	if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+		Version: "1.0.0",
+		URL:     "https://untrusted.example.com/release.tar.gz",
+		SHA256:  sampleSHA256,
+	}); err == nil {
+		t.Errorf("VerifyArtifactPlan(%q) accepted untrusted host URL", toolID)
+	}
+
+	// Plain HTTP URL must always be rejected.
+	if len(desktop.AllowedURLPrefixes) > 0 {
+		plainHTTP := strings.Replace(desktop.AllowedURLPrefixes[0], "https://", "http://", 1) + "app.bin"
+		if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+			Version: "1.0.0",
+			URL:     plainHTTP,
+			SHA256:  sampleSHA256,
+		}); err == nil {
+			t.Errorf("VerifyArtifactPlan(%q) accepted plain HTTP URL %q", toolID, plainHTTP)
+		}
+		// Path traversal escaping the pinned prefix must be rejected.
+		escaped := desktop.AllowedURLPrefixes[0] + "../../other-bucket/app.bin"
+		if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+			Version: "1.0.0",
+			URL:     escaped,
+			SHA256:  sampleSHA256,
+		}); err == nil {
+			t.Errorf("VerifyArtifactPlan(%q) accepted path-traversal URL %q", toolID, escaped)
+		}
+	}
+
+	switch desktop.SourceType {
+	case "deb", "archive":
+		if len(desktop.AllowedURLPrefixes) == 0 {
+			t.Fatalf("DesktopApp().AllowedURLPrefixes must not be empty for %q", toolID)
+		}
+		validURL := desktop.AllowedURLPrefixes[len(desktop.AllowedURLPrefixes)-1] + "release-1.0.0"
+
+		// Malformed strong hashes must always be rejected.
+		if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+			Version: "1.0.0",
+			URL:     validURL,
+			SHA256:  "not-a-sha256",
+		}); err == nil {
+			t.Errorf("VerifyArtifactPlan(%q) accepted malformed sha256", toolID)
+		}
+
+		// Strong hash must be preferred and accepted when provided.
+		if slices.Contains(desktop.Integrity.StrongHashAlgorithms, "sha512") {
+			method, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+				Version: "1.0.0",
+				URL:     validURL,
+				SHA512:  sampleSHA512,
+			})
+			if err != nil || method != tooladapter.VerifySHA512 {
+				t.Errorf("VerifyArtifactPlan(%q, sha512) = (%q, %v), want (%q, nil)", toolID, method, err, tooladapter.VerifySHA512)
+			}
+		}
+		if slices.Contains(desktop.Integrity.StrongHashAlgorithms, "sha256") {
+			method, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+				Version: "1.0.0",
+				URL:     validURL,
+				SHA256:  sampleSHA256,
+			})
+			if err != nil || method != tooladapter.VerifySHA256 {
+				t.Errorf("VerifyArtifactPlan(%q, sha256) = (%q, %v), want (%q, nil)", toolID, method, err, tooladapter.VerifySHA256)
+			}
+		}
+
+		// Missing strong hash behavior: ONLY Antigravity on its pinned GCS prefix may fall back to GCS crc32c.
+		if desktop.Integrity.AllowGCSCRC32CFallback {
+			if toolID != "antigravity" {
+				t.Fatalf("only antigravity may enable AllowGCSCRC32CFallback, got %q", toolID)
+			}
+			pinnedGCS := desktop.Integrity.GCSCRC32CAllowedPrefixes[0] + "2.41.1-12345/linux-arm/Antigravity.tar.gz"
+			method, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+				Version: "2.41.1",
+				URL:     pinnedGCS,
+			})
+			if err != nil || method != tooladapter.VerifyGCSCRC32C {
+				t.Errorf("VerifyArtifactPlan(%q, pinned GCS fallback) = (%q, %v), want (%q, nil)", toolID, method, err, tooladapter.VerifyGCSCRC32C)
+			}
+			// Unpinned GCS bucket path must be rejected when strong hash is missing.
+			if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+				Version: "2.41.1",
+				URL:     "https://storage.googleapis.com/unapproved-bucket/Antigravity.tar.gz",
+			}); err == nil {
+				t.Errorf("VerifyArtifactPlan(%q) allowed GCS crc32c fallback on unpinned bucket", toolID)
+			}
+			// Invalid base64 crc32c value must be rejected.
+			if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+				Version:   "2.41.1",
+				URL:       pinnedGCS,
+				GCSCRC32C: "not-valid-4-byte-b64",
+			}); err == nil {
+				t.Errorf("VerifyArtifactPlan(%q) accepted invalid GCSCRC32C header value", toolID)
+			}
+		} else {
+			if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+				Version: "1.0.0",
+				URL:     validURL,
+			}); err == nil {
+				t.Errorf("VerifyArtifactPlan(%q) accepted missing strong hash without fallback policy", toolID)
+			}
+		}
+	}
 }
 
 func runCLIArgs(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {

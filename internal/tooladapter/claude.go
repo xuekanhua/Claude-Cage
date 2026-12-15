@@ -49,6 +49,7 @@ func (ClaudeAdapter) DesktopApp() DesktopAppSpec {
 		BrowserFallbackURL:    ClaudeBrowserURL,
 		SourceType:            "apt",
 		PackageName:           "claude-desktop",
+		Command:               []string{"/usr/bin/claude-desktop"},
 		AllowedHTTPSHosts:     []string{"downloads.claude.ai"},
 		AllowedURLPrefixes:    []string{"https://downloads.claude.ai/claude-desktop/"},
 		SigningKeyFingerprint: "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",

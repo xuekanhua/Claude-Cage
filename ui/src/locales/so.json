@@ -3802,5 +3802,7 @@
   "像素预算缩放": "Miisaamidda miisaaniyadda pixel",
   "已触发像素预算缩放": "Miisaamidda miisaaniyadda pixel waa shaqaynaysaa",
   "未触发缩放": "Lama miisaamin",
-  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "Shaashadda xallinta sare si habsami leh ayaa loo miisaamay iyadoo la raacayo miisaaniyadda pixel si rogidda iyo falgalku u fududaadaan."
+  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "Shaashadda xallinta sare si habsami leh ayaa loo miisaamay iyadoo la raacayo miisaaniyadda pixel si rogidda iyo falgalku u fududaadaan.",
+  "在浏览器中打开": "Ku fur biraawsarka",
+  "在浏览器中打开 {0}": "Ku fur {0} biraawsarka"
 }
