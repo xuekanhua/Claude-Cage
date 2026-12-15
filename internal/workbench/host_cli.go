@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 	"github.com/gorilla/websocket"
 )
 
@@ -28,6 +29,7 @@ func hostCLIProof(token string) string {
 }
 
 type hostCLIRequest struct {
+	Tool       string `json:",omitempty"`
 	Account    string
 	Name       string
 	Action     string
@@ -170,8 +172,12 @@ func (s *Server) hostCLI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, project, cwd string) (claudeSelection, error) {
-	value, resume := cliOption(args, "--resume", "-r")
-	_, cont := cliOption(args, "--continue", "-c")
+	return s.hostCLIHistoryAccountWithAnalysis(ctx, claudeToolAdapter().AnalyzeCLIArgs(args), project, cwd)
+}
+
+func (s *Server) hostCLIHistoryAccountWithAnalysis(ctx context.Context, analysis tooladapter.CLIArgAnalysis, project, cwd string) (claudeSelection, error) {
+	value, resume := analysis.ResumeValue, analysis.HasResume
+	cont := analysis.HasContinue
 	if !resume && !cont {
 		return s.cliDefaultAccount(ctx, project)
 	}
@@ -265,8 +271,12 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	if !ready || s.busy() {
 		return nil, errTerminalNotReady
 	}
+	adapter, err := s.resolveToolAdapter(in.Tool)
+	if err != nil {
+		return nil, err
+	}
+	analysis := adapter.AnalyzeCLIArgs(in.Args)
 	var account claudeSelection
-	var err error
 	explicit := in.Action == "run-by-name" || in.Account != ""
 	if explicit {
 		list, err := s.cliAccountRoster()
@@ -291,7 +301,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			return nil, err
 		}
 	}
-	global := cliGlobal(in.Args)
+	global := analysis.IsGlobal
 	project, cwd, dir := "", "", ""
 	if !global {
 		if !filepath.IsAbs(in.Directory) {
@@ -308,12 +318,12 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		}
 		_, project = sharedRoot(runProjects{Groups: groups}, dir)
 	}
-	if !explicit && !cliInfo(in.Args) {
+	if !explicit && !analysis.IsInfoOnly {
 		owner := project
 		if owner == "" {
 			owner = dir
 		}
-		account, err = s.hostCLIHistoryAccount(ctx, in.Args, owner, cwd)
+		account, err = s.hostCLIHistoryAccountWithAnalysis(ctx, analysis, owner, cwd)
 		if err != nil {
 			if !global && errors.Is(err, errClaudeNeedsLogin) {
 				return nil, errHostCLILogin
@@ -321,10 +331,9 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			return nil, err
 		}
 	}
-	command, verb := cliWords(in.Args)
-	changeAuth := command == "auth" && (verb == "login" || verb == "logout")
+	changeAuth := analysis.ChangesAuth
 	use := &hostCLIUse{account: account.ID, changesAuth: changeAuth}
-	if !cliInfo(in.Args) {
+	if !analysis.IsInfoOnly {
 		use.profile = nativeCLIProfile(account)
 		if err := s.checkCLIAccountUse(account, changeAuth); err != nil {
 			return nil, err
@@ -344,7 +353,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	if account.ID != "" && update {
 		return nil, errGuestUpdateRequired
 	}
-	if !global && !cliSubcommand(in.Args) && account.ID == "" && account.Subject == "" {
+	if !global && !analysis.IsSubcommand && account.ID == "" && account.Subject == "" {
 		reading, err := s.probeClaude(ctx, "default")
 		if err != nil {
 			return nil, err
@@ -374,9 +383,9 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			return nil, err
 		}
 	}
-	args := in.Args
+	args := analysis.PassThroughArgs
 	if !global {
-		args, err = s.cliArguments(args, dir, use)
+		args, err = s.cliArgumentsForTool(adapter, args, dir, use)
 		if err != nil {
 			return nil, err
 		}
@@ -427,7 +436,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		if !hostCLISize(cols, rows) {
 			cols, rows = 100, 30
 		}
-		p.session, err = s.terminals.startReplacing(terminalRequest{hostInput: true}, p.cmd, project, "claude", account,
+		p.session, err = s.terminals.startReplacing(terminalRequest{hostInput: true}, p.cmd, project, adapter.Identity().ID, account,
 			func() { s.releaseCLIProcess(use) }, func() (terminalPTY, error) { return startTerminal(p.cmd, cols, rows) })
 	} else {
 		p.cmd.Stdout = &hostCLIPipeOutput{conn: c}

@@ -130,6 +130,7 @@ type Server struct {
 	hostCLIBrowser                                   hostCLIFocus
 	hostTools                                        *hostTools
 	hostToolsRemoved                                 bool
+	sshBridge                                        hostSSHBridgeState
 	hostMarket                                       hostMarketCache
 	hostMarketStats                                  hostMarketStatsCache
 	hostGrants                                       *hostGrants
@@ -559,6 +560,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/safety/close", s.pauseNetwork)
 	mux.HandleFunc("GET /api/safety/report", s.safetyExport)
 	mux.HandleFunc("GET /api/tailscale", s.tailnet)
+	mux.HandleFunc("GET /api/ssh-bridge", s.getSSHBridge)
+	mux.HandleFunc("POST /api/ssh-bridge", s.setSSHBridge)
+	mux.HandleFunc("POST /api/ssh-bridge/sync", s.syncSSHBridge)
 	mux.HandleFunc("POST /api/tailscale/{action}", s.tailnet)
 	mux.HandleFunc("GET /api/browser/tabs", s.browser)
 	mux.HandleFunc("GET /api/browser/events", s.browserEvents)

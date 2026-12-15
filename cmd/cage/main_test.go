@@ -128,6 +128,8 @@ func TestStatelessCommandsNeedNoProfile(t *testing.T) {
 		{name: "update help with extra args", args: []string{"update", "--help", "x"}, wantCode: 2, wantStderr: "Usage: cage update"},
 		{name: "licenses", args: []string{"licenses"}, wantStdout: "MIT License"},
 		{name: "licenses usage", args: []string{"licenses", "x"}, wantCode: 2, wantStderr: "Usage: claude-cage licenses"},
+		{name: "ssh help", args: []string{"ssh", "--help"}, wantStdout: "cage ssh status|enable|disable|sync"},
+		{name: "ssh status json", args: []string{"ssh", "status", "--json"}, wantStdout: `"enabled": false`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
