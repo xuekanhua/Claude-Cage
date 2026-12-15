@@ -29,6 +29,7 @@ export function ClaudeDesktop({
   refreshSignal = 0,
   autoStart = true,
   onRunningChange,
+  displayPreset,
 }) {
   const tr = useTranslation();
   const [closedChooser, setClosedChooser] = useState("");
@@ -181,6 +182,7 @@ export function ClaudeDesktop({
             focused={focused}
             visible={visible && !updating}
             keyboard={status.keyboard}
+            displayPreset={displayPreset}
             onStatus={onStatus}
             onFallback={onFallback}
           />

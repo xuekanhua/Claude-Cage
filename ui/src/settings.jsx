@@ -48,6 +48,7 @@ import { AccountSettings } from "./account";
 import { AboutSettings } from "./about-settings";
 import { SSHBridgeSettings } from "./ssh-bridge-settings";
 import { useTranslation } from "./interface-language.mjs";
+import { normalizeDisplayPreset } from "./remote-display.mjs";
 
 function ExitIPDetails({ location, checked, tr }) {
   const { network, ip_classification: classification } = location;
@@ -139,12 +140,15 @@ export function SettingsPanel({
   const settingsSnapshot = (value) => {
     const copy = {
       ...value,
+      display_preset: normalizeDisplayPreset(value.display_preset, Boolean(value.balanced_display)),
+      balanced_display: normalizeDisplayPreset(value.display_preset, Boolean(value.balanced_display)) === "balanced",
       browser_home_url: undefined,
       exit_policy: canonicalExitPolicy(value.exit_policy),
     };
     if (!copy.egress_interface) delete copy.egress_interface;
     return JSON.stringify(copy);
   };
+  const selectedDisplayPreset = normalizeDisplayPreset(draft.display_preset, Boolean(draft.balanced_display));
   const changed = settingsSnapshot(draft) !== settingsSnapshot(current);
   const environmentChanged = [
     "dns_url",
@@ -768,14 +772,37 @@ export function SettingsPanel({
                     <input type="checkbox" role="switch" checked={!draft.reuse_claude_login}
                       onChange={(event) => update("reuse_claude_login", !event.target.checked)} />
                   </label>}
-                  {typeof current.balanced_display === "boolean" && <label className="settings-row settings-switch-row" title={tr("降低浏览器和 Claude Desktop 的清晰度，Linux 环境同时减少 Claude Desktop 的动效。下次启动环境时生效。")}>
-                    <span className="settings-row-copy">
-                      <strong>{tr("优先流畅")}</strong>
-                      <small>{tr("下次启动环境时生效。")}</small>
-                    </span>
-                    <input type="checkbox" role="switch" checked={draft.balanced_display}
-                      onChange={(event) => update("balanced_display", event.target.checked)} />
-                  </label>}
+                  {(typeof current.display_preset === "string" || typeof current.balanced_display === "boolean") && (
+                    <div className="settings-row">
+                      <div className="settings-row-copy">
+                        <strong>{tr("显示预设")}</strong>
+                        <small>{tr("均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。")}</small>
+                      </div>
+                      <div className="settings-segmented" role="group" aria-label={tr("显示预设")}>
+                        {[
+                          ["fast", tr("极速（1x）")],
+                          ["balanced", tr("均衡（1.5x）")],
+                          ["sharp", tr("清晰（2x）")],
+                        ].map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            aria-pressed={selectedDisplayPreset === value}
+                            onClick={() => {
+                              setDraft((p) => ({
+                                ...p,
+                                display_preset: value,
+                                balanced_display: value === "balanced",
+                              }));
+                              setError("");
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {typeof current.project_file_cache === "boolean" && <label className="settings-row settings-switch-row" title={tr("减少读取项目文件时与本机的往返。在本机上所做的改动最多 20 秒后在环境中可见，也可以在项目栏点“刷新项目文件”立即同步。下次启动环境时生效。")}>
                     <span className="settings-row-copy">
                       <strong>{tr("项目文件缓存")}</strong>

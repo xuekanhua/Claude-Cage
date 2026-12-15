@@ -52,6 +52,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "balanced_display": {"type": "boolean", "description": "Use balanced interface density."},
+                "display_preset": {"type": "string", "enum": ["fast", "balanced", "sharp"], "description": "Display preset: fast (1x), balanced (1.5x), or sharp (2x)."},
                 "clock_12_hour": {"type": "boolean", "description": "Display 12-hour clock format instead of 24-hour."},
                 "auto_timezone": {"type": "boolean", "description": "Automatically sync timezone."},
                 "auto_language": {"type": "boolean", "description": "Automatically follow system language."},
@@ -89,6 +90,7 @@ CAPABILITIES_INFO = {
     },
     "preferences": {
         "balanced_display": "boolean",
+        "display_preset": ["fast", "balanced", "sharp"],
         "clock_12_hour": "boolean",
         "auto_timezone": "boolean",
         "auto_language": "boolean",
