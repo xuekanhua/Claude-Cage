@@ -67,6 +67,7 @@ type MissingKey struct {
 type Config struct {
 	Enabled         bool     `json:"enabled"`
 	ApprovedAliases []string `json:"approved_aliases"`
+	KnownAliases    []string `json:"known_aliases,omitempty"`
 }
 
 // AliasInfo describes one concrete named Host alias discovered from the host SSH config.
@@ -82,6 +83,7 @@ type AliasInfo struct {
 	StrippedDirectives  []string `json:"stripped_directives,omitempty"`
 	SourceFile          string   `json:"source_file,omitempty"`
 	Approved            bool     `json:"approved"`
+	IsNew               bool     `json:"is_new,omitempty"`
 	MissingKeys         []string `json:"missing_keys,omitempty"`
 	ProxyCommandWarning string   `json:"proxy_command_warning,omitempty"`
 }

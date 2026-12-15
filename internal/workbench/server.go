@@ -562,6 +562,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/ssh-bridge", s.getSSHBridge)
 	mux.HandleFunc("POST /api/ssh-bridge", s.setSSHBridge)
 	mux.HandleFunc("POST /api/ssh-bridge/sync", s.syncSSHBridge)
+	mux.HandleFunc("POST /api/ssh-bridge/open-keys-dir", s.openSSHBridgeKeysDir)
 	mux.HandleFunc("POST /api/tailscale/{action}", s.tailnet)
 	mux.HandleFunc("GET /api/browser/tabs", s.browser)
 	mux.HandleFunc("GET /api/browser/events", s.browserEvents)

@@ -89,8 +89,14 @@ Host beta
 		if a.Name == "beta" && a.Approved {
 			t.Fatalf("newly discovered alias beta must remain unchecked by default")
 		}
+		if a.Name == "beta" && !a.IsNew {
+			t.Fatalf("newly discovered alias beta must be marked IsNew=true, got %+v", a)
+		}
 		if a.Name == "alpha" && !a.Approved {
 			t.Fatalf("alpha should remain approved")
+		}
+		if a.Name == "alpha" && a.IsNew {
+			t.Fatalf("previously known alias alpha must not be marked IsNew, got %+v", a)
 		}
 	}
 	if len(plan2.Allowlist) != 1 || plan2.Allowlist[0].Host != "10.0.0.1" {
