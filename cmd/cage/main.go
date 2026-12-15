@@ -58,6 +58,8 @@ cage account list  Show account numbers, stable IDs, names, Claude emails and st
 cage account use SELECTOR|auto    Select a default CLI account or use workbench scheduling
 cage account run SELECTOR [--] ARGS   Use an account just for this invocation
 cage account rename SELECTOR NAME     Change the local name used by cage <name>
+cage ssh status|enable|disable|sync   Manage Host SSH Bridge aliases, relay and guest SSH sync
+                   --host ALIAS / --all selects approved aliases; keys live in ~/.claude-cage/ssh/keys/
 cage restart       Restart the local Cage service and environment using the existing disk
                    Running tasks are interrupted.
 cage update [--check] [--yes]   Update the installed Cage application
@@ -261,6 +263,11 @@ func run() int {
 			return fail(errors.New("usage: cage install-cli"))
 		}
 		return installTerminalCommand()
+	}
+	if args[0] == "ssh" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return workbench.RunSSHBridgeCLI(ctx, path, args[1:], os.Stdout, os.Stderr)
 	}
 	if namedAccount || slices.Contains([]string{"claude", "account", "start", "up", "status", "restart", "login"}, args[0]) || args[0] == "stop" && len(args) == 1 {
 		action := args[0]
