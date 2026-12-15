@@ -1,0 +1,429 @@
+// Package contracttest provides the reusable ToolAdapter contract test suite
+// that Built-in Tool adapters (Claude, Codex, Antigravity) must satisfy.
+package contracttest
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
+)
+
+var (
+	hostPattern        = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
+	fingerprintPattern = regexp.MustCompile(`^[0-9A-F]{40}$`)
+	idPattern          = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+)
+
+// CLICase specifies an expected classification for a single CLI invocation.
+type CLICase struct {
+	Name          string
+	Args          []string
+	WantInfoOnly  bool
+	WantGlobal    bool
+	WantPrintMode bool
+	WantExtraDirs []string
+	WantHostPaths []string
+}
+
+// Fixtures supplies adapter-specific sample inputs so the contract suite can
+// verify real behavioral invariants without coupling to private internals.
+type Fixtures struct {
+	CLICases []CLICase
+	// UserConfig is a valid config document containing custom user settings and
+	// a user-defined MCP server (unrelated to the managed server).
+	UserConfig []byte
+	// AssertUserPreserved checks that user-written keys and non-managed MCP
+	// servers survived a merge or removal.
+	AssertUserPreserved func(t *testing.T, data []byte)
+	// AssertManagedPresent checks that the managed MCP entry is present with the
+	// expected authorization header / URL.
+	AssertManagedPresent func(t *testing.T, data []byte, entry tooladapter.MCPServerEntry)
+	// AssertManagedAbsent checks that the managed MCP entry is not present.
+	AssertManagedAbsent func(t *testing.T, data []byte, serverName string)
+	// UserOwnedSameNameConfig is a valid config document where the user manually
+	// defined an MCP server with the same name as the managed server but pointing
+	// to a non-Cage endpoint.
+	UserOwnedSameNameConfig []byte
+	// MalformedConfig is a syntactically broken config document.
+	MalformedConfig []byte
+}
+
+// ValidateIntegrityPolicy enforces the platform verification invariant:
+// every Built-in Tool desktop app requires strong hash/GPG verification, and
+// GCS crc32c fallback is permitted ONLY for Antigravity's ARM64 updater path
+// with strictly pinned storage.googleapis.com HTTPS prefixes.
+func ValidateIntegrityPolicy(toolID string, spec tooladapter.DesktopAppSpec) error {
+	policy := spec.Integrity
+	if !policy.RequireStrongHash {
+		return fmt.Errorf("adapter %q desktop app must require strong hash/signature verification", toolID)
+	}
+	if len(policy.StrongHashAlgorithms) == 0 {
+		return fmt.Errorf("adapter %q desktop app must declare StrongHashAlgorithms", toolID)
+	}
+	if policy.AllowGCSCRC32CFallback {
+		if toolID != "antigravity" {
+			return fmt.Errorf("adapter %q must not enable AllowGCSCRC32CFallback (reserved exclusively for antigravity)", toolID)
+		}
+		if len(policy.GCSCRC32CAllowedPrefixes) == 0 {
+			return fmt.Errorf("adapter %q enables AllowGCSCRC32CFallback without GCSCRC32CAllowedPrefixes", toolID)
+		}
+		for _, prefix := range policy.GCSCRC32CAllowedPrefixes {
+			u, err := url.Parse(prefix)
+			if err != nil || u.Scheme != "https" || u.Host != "storage.googleapis.com" || len(strings.Trim(u.Path, "/")) == 0 {
+				return fmt.Errorf("adapter %q has invalid GCS crc32c prefix %q: must pin https://storage.googleapis.com/<non-empty-prefix>", toolID, prefix)
+			}
+		}
+	} else if len(policy.GCSCRC32CAllowedPrefixes) > 0 {
+		return fmt.Errorf("adapter %q must not declare GCSCRC32CAllowedPrefixes when AllowGCSCRC32CFallback is false", toolID)
+	}
+	if spec.SourceType == "apt" && !fingerprintPattern.MatchString(spec.SigningKeyFingerprint) {
+		return fmt.Errorf("adapter %q APT desktop app must declare a 40-char uppercase hex SigningKeyFingerprint, got %q", toolID, spec.SigningKeyFingerprint)
+	}
+	return nil
+}
+
+// Run executes the full four-dimensional ToolAdapter contract test suite
+// against the supplied adapter.
+func Run(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
+	t.Helper()
+	if adapter == nil {
+		t.Fatal("adapter must not be nil")
+	}
+
+	t.Run("IdentityAndProvisioning", func(t *testing.T) {
+		runIdentityAndProvisioning(t, adapter)
+	})
+	t.Run("CLIArgumentAnalysisAndPassThrough", func(t *testing.T) {
+		runCLIArgs(t, adapter, fx)
+	})
+	t.Run("OAuthIsolatedBrowserPolicy", func(t *testing.T) {
+		runOAuth(t, adapter)
+	})
+	t.Run("NonDestructiveManagedMCPSync", func(t *testing.T) {
+		runMCPSync(t, adapter, fx)
+	})
+}
+
+func runIdentityAndProvisioning(t *testing.T, adapter tooladapter.ToolAdapter) {
+	id := adapter.Identity()
+	if !idPattern.MatchString(id.ID) {
+		t.Errorf("Identity().ID = %q, want lowercase identifier", id.ID)
+	}
+	if strings.TrimSpace(id.DisplayName) == "" {
+		t.Error("Identity().DisplayName must not be empty")
+	}
+	if !idPattern.MatchString(id.CLICommand) {
+		t.Errorf("Identity().CLICommand = %q, want lowercase command", id.CLICommand)
+	}
+	if strings.TrimSpace(id.GuestBinary) == "" {
+		t.Error("Identity().GuestBinary must not be empty")
+	}
+
+	cli := adapter.CLIInstall()
+	if strings.TrimSpace(cli.ToolPackage) == "" {
+		t.Error("CLIInstall().ToolPackage must not be empty")
+	}
+	if !cli.IncludeInToolsUpdate {
+		t.Error("CLIInstall().IncludeInToolsUpdate must be true for Built-in Tools")
+	}
+	if len(cli.AllowedHTTPSHosts) == 0 {
+		t.Error("CLIInstall().AllowedHTTPSHosts must not be empty")
+	}
+	for _, h := range cli.AllowedHTTPSHosts {
+		if !hostPattern.MatchString(h) {
+			t.Errorf("CLIInstall().AllowedHTTPSHosts contains invalid hostname %q", h)
+		}
+	}
+
+	desktop := adapter.DesktopApp()
+	if !idPattern.MatchString(desktop.AppID) {
+		t.Errorf("DesktopApp().AppID = %q, want lowercase identifier", desktop.AppID)
+	}
+	if strings.TrimSpace(desktop.Title) == "" {
+		t.Error("DesktopApp().Title must not be empty")
+	}
+	assertValidHTTPSURL(t, "DesktopApp().BrowserFallbackURL", desktop.BrowserFallbackURL)
+	switch desktop.SourceType {
+	case "apt", "deb", "archive":
+	default:
+		t.Errorf("DesktopApp().SourceType = %q, want apt|deb|archive", desktop.SourceType)
+	}
+	if len(desktop.AllowedHTTPSHosts) == 0 {
+		t.Error("DesktopApp().AllowedHTTPSHosts must not be empty")
+	}
+	for _, h := range desktop.AllowedHTTPSHosts {
+		if !hostPattern.MatchString(h) {
+			t.Errorf("DesktopApp().AllowedHTTPSHosts contains invalid hostname %q", h)
+		}
+	}
+	for _, prefix := range desktop.AllowedURLPrefixes {
+		u := assertValidHTTPSURL(t, "DesktopApp().AllowedURLPrefixes", prefix)
+		if u != nil && !slices.Contains(desktop.AllowedHTTPSHosts, u.Host) {
+			t.Errorf("DesktopApp().AllowedURLPrefixes %q host %q is not in AllowedHTTPSHosts %q", prefix, u.Host, desktop.AllowedHTTPSHosts)
+		}
+	}
+	if err := ValidateIntegrityPolicy(id.ID, desktop); err != nil {
+		t.Error(err)
+	}
+}
+
+func runCLIArgs(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
+	policy := adapter.CLIInvocation()
+	if policy.EgressMode != tooladapter.EgressWarnOnly && policy.EgressMode != tooladapter.EgressFailClosed {
+		t.Errorf("CLIInvocation().EgressMode = %q, want warn or fail-closed", policy.EgressMode)
+	}
+	if policy.GuestEnv["BROWSER"] != "/usr/local/bin/xdg-open" {
+		t.Errorf("CLIInvocation().GuestEnv[BROWSER] = %q, want /usr/local/bin/xdg-open", policy.GuestEnv["BROWSER"])
+	}
+
+	// Standard info-only flags must bypass project sharing and egress checks.
+	for _, infoArgs := range [][]string{{"--help"}, {"-h"}, {"--version"}} {
+		got := adapter.AnalyzeCLIArgs(infoArgs)
+		if !got.IsInfoOnly || !got.IsGlobal {
+			t.Errorf("AnalyzeCLIArgs(%q): IsInfoOnly=%v IsGlobal=%v, want true/true", infoArgs, got.IsInfoOnly, got.IsGlobal)
+		}
+		if !slices.Equal(got.PassThroughArgs, infoArgs) {
+			t.Errorf("AnalyzeCLIArgs(%q).PassThroughArgs = %q, want exact copy", infoArgs, got.PassThroughArgs)
+		}
+	}
+
+	// Flags after "--" must never be interpreted as host control flags.
+	postTerminator := []string{"--", "--help", "--add-dir", "/tmp/should-not-mount"}
+	origCopy := slices.Clone(postTerminator)
+	termAnalysis := adapter.AnalyzeCLIArgs(postTerminator)
+	if !slices.Equal(postTerminator, origCopy) {
+		t.Fatalf("AnalyzeCLIArgs mutated caller input slice: %q", postTerminator)
+	}
+	if termAnalysis.IsInfoOnly {
+		t.Error("AnalyzeCLIArgs treated --help after '--' as IsInfoOnly")
+	}
+	if len(termAnalysis.ExtraDirs) != 0 {
+		t.Errorf("AnalyzeCLIArgs granted ExtraDirs after '--': %+v", termAnalysis.ExtraDirs)
+	}
+	if termAnalysis.StopIndex != 0 {
+		t.Errorf("AnalyzeCLIArgs StopIndex = %d, want 0", termAnalysis.StopIndex)
+	}
+	if !slices.Equal(termAnalysis.PassThroughArgs, origCopy) {
+		t.Errorf("PassThroughArgs = %q, want %q", termAnalysis.PassThroughArgs, origCopy)
+	}
+	// Mutating PassThroughArgs must not mutate caller slice.
+	termAnalysis.PassThroughArgs[0] = "MUTATED"
+	if postTerminator[0] != "--" {
+		t.Error("PassThroughArgs aliased caller slice")
+	}
+
+	for _, tc := range fx.CLICases {
+		t.Run(tc.Name, func(t *testing.T) {
+			input := slices.Clone(tc.Args)
+			got := adapter.AnalyzeCLIArgs(input)
+			if !slices.Equal(input, tc.Args) {
+				t.Fatalf("AnalyzeCLIArgs mutated input: got %q, want %q", input, tc.Args)
+			}
+			if !slices.Equal(got.PassThroughArgs, tc.Args) {
+				t.Errorf("PassThroughArgs = %q, want %q", got.PassThroughArgs, tc.Args)
+			}
+			if got.IsInfoOnly != tc.WantInfoOnly {
+				t.Errorf("IsInfoOnly = %v, want %v", got.IsInfoOnly, tc.WantInfoOnly)
+			}
+			if got.IsGlobal != tc.WantGlobal {
+				t.Errorf("IsGlobal = %v, want %v", got.IsGlobal, tc.WantGlobal)
+			}
+			if got.IsPrintMode != tc.WantPrintMode {
+				t.Errorf("IsPrintMode = %v, want %v", got.IsPrintMode, tc.WantPrintMode)
+			}
+			var gotDirs []string
+			for _, d := range got.ExtraDirs {
+				gotDirs = append(gotDirs, d.Value)
+			}
+			if !slices.Equal(gotDirs, tc.WantExtraDirs) {
+				t.Errorf("ExtraDirs = %q, want %q", gotDirs, tc.WantExtraDirs)
+			}
+			var gotPaths []string
+			for _, p := range got.HostPaths {
+				gotPaths = append(gotPaths, p.Value)
+			}
+			if !slices.Equal(gotPaths, tc.WantHostPaths) {
+				t.Errorf("HostPaths = %q, want %q", gotPaths, tc.WantHostPaths)
+			}
+		})
+	}
+}
+
+func runOAuth(t *testing.T, adapter tooladapter.ToolAdapter) {
+	oauth := adapter.OAuth()
+	if !oauth.UseIsolatedBrowser {
+		t.Error("OAuth().UseIsolatedBrowser must be true")
+	}
+	if oauth.BrowserOpener != "/usr/local/bin/xdg-open" {
+		t.Errorf("OAuth().BrowserOpener = %q, want /usr/local/bin/xdg-open", oauth.BrowserOpener)
+	}
+	assertValidHTTPSURL(t, "OAuth().BrowserEntryURL", oauth.BrowserEntryURL)
+	if len(oauth.AllowedDomains) == 0 {
+		t.Error("OAuth().AllowedDomains must not be empty")
+	}
+	for _, domain := range oauth.AllowedDomains {
+		if !hostPattern.MatchString(domain) {
+			t.Errorf("OAuth().AllowedDomains contains invalid domain %q", domain)
+		}
+	}
+	if !oauth.FocusWorkbenchOnAuth {
+		t.Error("OAuth().FocusWorkbenchOnAuth must be true")
+	}
+}
+
+func runMCPSync(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
+	spec := adapter.MCPSyncSpec()
+	if strings.TrimSpace(spec.ManagedServerName) == "" {
+		t.Fatal("MCPSyncSpec().ManagedServerName must not be empty")
+	}
+	if len(spec.Targets) == 0 {
+		t.Fatal("MCPSyncSpec().Targets must not be empty")
+	}
+	for _, target := range spec.Targets {
+		if target.Format != tooladapter.MCPFormatJSON && target.Format != tooladapter.MCPFormatTOML {
+			t.Errorf("target %q has unsupported format %q", target.Name, target.Format)
+		}
+		if strings.TrimSpace(target.RelativePath) == "" || strings.HasPrefix(target.RelativePath, "/") {
+			t.Errorf("target %q RelativePath = %q, want non-empty relative path", target.Name, target.RelativePath)
+		}
+		if strings.TrimSpace(target.RootKey) == "" {
+			t.Errorf("target %q RootKey must not be empty", target.Name)
+		}
+		if target.Transport != "http" && target.Transport != "stdio-relay" {
+			t.Errorf("target %q Transport = %q, want http or stdio-relay", target.Name, target.Transport)
+		}
+	}
+
+	entryV1 := tooladapter.MCPServerEntry{
+		Name:    spec.ManagedServerName,
+		Type:    "http",
+		URL:     "http://127.0.0.1:18962/",
+		Headers: map[string]string{"Authorization": "Bearer token-v1"},
+	}
+	entryV2 := tooladapter.MCPServerEntry{
+		Name:    spec.ManagedServerName,
+		Type:    "http",
+		URL:     "http://127.0.0.1:18962/",
+		Headers: map[string]string{"Authorization": "Bearer token-v2"},
+	}
+
+	// 1. Fresh/empty config creates managed entry and is idempotent on repeat.
+	fresh, err := adapter.MergeManagedMCP(nil, entryV1)
+	if err != nil {
+		t.Fatalf("MergeManagedMCP(nil): %v", err)
+	}
+	if !fresh.Changed {
+		t.Fatal("MergeManagedMCP(nil): Changed=false, want true")
+	}
+	if fx.AssertManagedPresent != nil {
+		fx.AssertManagedPresent(t, fresh.Data, entryV1)
+	}
+	repeat, err := adapter.MergeManagedMCP(fresh.Data, entryV1)
+	if err != nil {
+		t.Fatalf("MergeManagedMCP(repeat): %v", err)
+	}
+	if repeat.Changed || !bytes.Equal(repeat.Data, fresh.Data) {
+		t.Fatalf("MergeManagedMCP is not idempotent: changed=%v", repeat.Changed)
+	}
+
+	// 2. Preserves user settings and non-managed MCP servers, supports token rotation, and removes cleanly.
+	if len(fx.UserConfig) > 0 {
+		merged, err := adapter.MergeManagedMCP(fx.UserConfig, entryV1)
+		if err != nil {
+			t.Fatalf("MergeManagedMCP(UserConfig): %v", err)
+		}
+		if !merged.Changed {
+			t.Fatal("MergeManagedMCP(UserConfig): Changed=false, want true")
+		}
+		if fx.AssertUserPreserved != nil {
+			fx.AssertUserPreserved(t, merged.Data)
+		}
+		if fx.AssertManagedPresent != nil {
+			fx.AssertManagedPresent(t, merged.Data, entryV1)
+		}
+
+		// Token rotation updates the owned entry in place.
+		rotated, err := adapter.MergeManagedMCP(merged.Data, entryV2)
+		if err != nil {
+			t.Fatalf("MergeManagedMCP(rotate): %v", err)
+		}
+		if !rotated.Changed {
+			t.Fatal("MergeManagedMCP(rotate): Changed=false, want true")
+		}
+		if fx.AssertUserPreserved != nil {
+			fx.AssertUserPreserved(t, rotated.Data)
+		}
+		if fx.AssertManagedPresent != nil {
+			fx.AssertManagedPresent(t, rotated.Data, entryV2)
+		}
+
+		// Removal removes only the managed entry and is idempotent.
+		removed, err := adapter.RemoveManagedMCP(rotated.Data, entryV2)
+		if err != nil {
+			t.Fatalf("RemoveManagedMCP: %v", err)
+		}
+		if !removed.Changed {
+			t.Fatal("RemoveManagedMCP: Changed=false, want true")
+		}
+		if fx.AssertUserPreserved != nil {
+			fx.AssertUserPreserved(t, removed.Data)
+		}
+		if fx.AssertManagedAbsent != nil {
+			fx.AssertManagedAbsent(t, removed.Data, spec.ManagedServerName)
+		}
+		removedAgain, err := adapter.RemoveManagedMCP(removed.Data, entryV2)
+		if err != nil {
+			t.Fatalf("RemoveManagedMCP(second): %v", err)
+		}
+		if removedAgain.Changed {
+			t.Fatal("RemoveManagedMCP is not idempotent")
+		}
+	}
+
+	// 3. Never overwrites or removes a user-owned server with the same name.
+	if len(fx.UserOwnedSameNameConfig) > 0 {
+		mergeConflict, err := adapter.MergeManagedMCP(fx.UserOwnedSameNameConfig, entryV1)
+		if err != nil {
+			t.Fatalf("MergeManagedMCP(user-owned conflict): %v", err)
+		}
+		if mergeConflict.Changed || !bytes.Equal(mergeConflict.Data, fx.UserOwnedSameNameConfig) {
+			t.Fatal("MergeManagedMCP overwrote a user-owned server with the same name")
+		}
+		removeConflict, err := adapter.RemoveManagedMCP(fx.UserOwnedSameNameConfig, entryV1)
+		if err != nil {
+			t.Fatalf("RemoveManagedMCP(user-owned conflict): %v", err)
+		}
+		if removeConflict.Changed || !bytes.Equal(removeConflict.Data, fx.UserOwnedSameNameConfig) {
+			t.Fatal("RemoveManagedMCP deleted a user-owned server with the same name")
+		}
+	}
+
+	// 4. Malformed config is never corrupted or silently overwritten.
+	if len(fx.MalformedConfig) > 0 {
+		res, err := adapter.MergeManagedMCP(fx.MalformedConfig, entryV1)
+		if !errors.Is(err, tooladapter.ErrMalformedConfig) || res.Changed || !bytes.Equal(res.Data, fx.MalformedConfig) {
+			t.Fatalf("MergeManagedMCP(malformed): changed=%v err=%v", res.Changed, err)
+		}
+		res, err = adapter.RemoveManagedMCP(fx.MalformedConfig, entryV1)
+		if !errors.Is(err, tooladapter.ErrMalformedConfig) || res.Changed || !bytes.Equal(res.Data, fx.MalformedConfig) {
+			t.Fatalf("RemoveManagedMCP(malformed): changed=%v err=%v", res.Changed, err)
+		}
+	}
+}
+
+func assertValidHTTPSURL(t *testing.T, label, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || !hostPattern.MatchString(u.Host) {
+		t.Errorf("%s = %q, want valid https URL", label, raw)
+		return nil
+	}
+	return u
+}

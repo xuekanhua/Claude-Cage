@@ -711,8 +711,9 @@ func writeHostToolsConfigMode(ctx context.Context, guest Guest, token, action st
 	if err != nil {
 		return err
 	}
+	serverName := claudeToolAdapter().MCPSyncSpec().ManagedServerName
 	// Repeated every minute for profiles created meanwhile.
-	_, stderr, err := guest.QuickInput(ctx, "exec python3 - computer "+action, []byte(hostToolsConfigInputMode(entry, hostMode)), 64<<10)
+	_, stderr, err := guest.QuickInput(ctx, "exec python3 - "+serverName+" "+action, []byte(hostToolsConfigInputMode(entry, hostMode)), 64<<10)
 	if err != nil && strings.TrimSpace(stderr) != "" {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))
 	}
