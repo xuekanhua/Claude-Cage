@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 
@@ -139,21 +140,19 @@ func RunSSHBridgeCLIWithOptions(ctx context.Context, configPath, hostConfigOverr
 	}
 
 	// Prefer the running controller so live relay allowlists and guest SSH files update immediately.
-	if hostConfigOverride == "" {
-		if controller, err := openController(profile); err == nil {
-			defer controller.close()
-			var status sshbridge.Status
-			var callErr error
-			switch sub {
-			case "status":
-				callErr = cliCall(ctx, controller, "GET", "/api/ssh-bridge", nil, &status)
-			case "enable", "disable":
-				callErr = cliCall(ctx, controller, "POST", "/api/ssh-bridge", req, &status)
-			case "sync":
-				callErr = cliCall(ctx, controller, "POST", "/api/ssh-bridge/sync", req, &status)
+	if hostConfigOverride == "" && !controllerLockFree(profile) {
+		controller, err := connectHostCage(ctx, configPath, false)
+		if err != nil {
+			// If the controller retired between the lock probe and connect, fall back to offline mode.
+			if !controllerLockFree(profile) {
+				fmt.Fprintln(stderr, HostCLIDiagnostic(err.Error()))
+				return 1
 			}
+		} else {
+			defer controller.close()
+			status, callErr := callSSHBridgeController(ctx, controller, sub, req)
 			if callErr != nil {
-				fmt.Fprintln(stderr, callErr.Error())
+				fmt.Fprintln(stderr, HostCLIDiagnostic(callErr.Error()))
 				return 1
 			}
 			return renderSSHBridgeStatus(stdout, status, flags.jsonOut, true)
@@ -209,6 +208,37 @@ func RunSSHBridgeCLIWithOptions(ctx context.Context, configPath, hostConfigOverr
 		return 1
 	}
 	return renderSSHBridgeStatus(stdout, status, flags.jsonOut, false)
+}
+
+func callSSHBridgeController(ctx context.Context, controller *controllerClient, sub string, req sshBridgeMutationRequest) (sshbridge.Status, error) {
+	invoke := func() (sshbridge.Status, error) {
+		var status sshbridge.Status
+		var err error
+		switch sub {
+		case "status":
+			err = cliCall(ctx, controller, "GET", "/api/ssh-bridge", nil, &status)
+		case "enable", "disable":
+			err = cliCall(ctx, controller, "POST", "/api/ssh-bridge", req, &status)
+		case "sync":
+			err = cliCall(ctx, controller, "POST", "/api/ssh-bridge/sync", req, &status)
+		}
+		return status, err
+	}
+
+	status, err := invoke()
+	var access *AgentError
+	if errors.As(err, &access) && access.HTTPStatus == http.StatusLocked {
+		if cliResumeTrusted(ctx, controller) {
+			status, err = invoke()
+		}
+		access = nil
+		if errors.As(err, &access) && access.HTTPStatus == http.StatusLocked {
+			if hint, hintErr := cliWorkbenchAccessHint(ctx, controller); hintErr == nil && hint != "" {
+				return status, errors.New(hint)
+			}
+		}
+	}
+	return status, err
 }
 
 func renderSSHBridgeStatus(w io.Writer, status sshbridge.Status, asJSON, controllerRunning bool) int {
