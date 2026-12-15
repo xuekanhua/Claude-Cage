@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"reflect"
@@ -58,8 +59,14 @@ type Server struct {
 	claudeDesktopHooks                               *claudeDesktopTestHooks
 	desktopViews                                     displayViewDemand
 	desktopDisplayUpdate                             func(bool) error
+	desktopInstanceViewsMu                           sync.Mutex
+	desktopInstanceViews                             map[string]*displayViewDemand
+	desktopInstanceDisplayUpdate                     func(string, bool) error
 	mobileDesktopGuestFiles                          func(context.Context, string, string, io.Reader, string) (map[string]any, error)
 	browserViews                                     displayViewDemand
+	displayCanvasesMu                                sync.Mutex
+	displayCanvases                                  map[string]displayCanvasStatus
+	activeDisplaySource                              string
 	desktopStatus                                    desktopStatusCache
 	agentNativeQueue                                 agentNativeQueue
 	clipboardSelections                              clipboardSelections
@@ -127,6 +134,7 @@ type Server struct {
 	mobileConnectMu                                  sync.Mutex
 	audioClients                                     int
 	audioInputClients                                int
+	audioStartCommand                                func(context.Context, string) *exec.Cmd
 	projectShares                                    map[string]*projectShare
 	hostCLIUses                                      map[*hostCLIUse]bool
 	hostCLIBrowser                                   hostCLIFocus

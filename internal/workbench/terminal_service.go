@@ -510,6 +510,13 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 			return nil, err
 		}
 	}
+	if _, ok := s.toolRegistry().Resolve(input.Kind); ok {
+		syncCtx := s.lifetimeContext()
+		if input.requestContext != nil {
+			syncCtx = input.requestContext
+		}
+		s.syncHostToolsConfigNow(syncCtx)
+	}
 	if selection.ID != "" {
 		script, err = s.routeAccountCommand(s.lifetimeContext(), selection.ID, script)
 		if err != nil {

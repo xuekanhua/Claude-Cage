@@ -385,6 +385,9 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	if err := s.ensureHostCLIToolInstalled(ctx, c, adapter); err != nil {
 		return nil, err
 	}
+	if !analysis.IsInfoOnly {
+		s.syncHostToolsConfigNow(ctx)
+	}
 	published := false
 	defer func() {
 		if !published {

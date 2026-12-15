@@ -30,6 +30,82 @@ func TestResourceLimitsUseExistingHostShare(t *testing.T) {
 	}
 }
 
+func TestHighCoreAppleSiliconRecommendedCPUs(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		goos, goarch      string
+		hostCPUs          int
+		shareCPUs         int
+		hostShareOverride bool
+		wantMax           int
+		wantRecommended   int
+	}{
+		{"apple-silicon-8-core", "darwin", "arm64", 8, 4, false, 4, 4},
+		{"apple-silicon-10-core", "darwin", "arm64", 10, 5, false, 7, 7},
+		{"apple-silicon-12-core", "darwin", "arm64", 12, 6, false, 9, 9},
+		{"apple-silicon-14-core", "darwin", "arm64", 14, 7, false, 10, 10},
+		{"apple-silicon-16-core", "darwin", "arm64", 16, 8, false, 12, 12},
+		{"apple-silicon-20-core", "darwin", "arm64", 20, 10, false, 15, 15},
+		{"apple-silicon-24-core", "darwin", "arm64", 24, 12, false, 18, 16},
+		{"apple-silicon-explicit-host-share", "darwin", "arm64", 12, 6, true, 6, 6},
+		{"intel-mac-12-core", "darwin", "amd64", 12, 6, false, 6, 6},
+		{"linux-arm64-16-core", "linux", "arm64", 16, 8, false, 8, 8},
+		{"windows-32-core", "windows", "amd64", 32, 16, false, 16, 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotMax := vmMaxCPUs(tc.goos, tc.goarch, tc.hostCPUs, tc.shareCPUs, tc.hostShareOverride)
+			if gotMax != tc.wantMax {
+				t.Fatalf("vmMaxCPUs = %d, want %d", gotMax, tc.wantMax)
+			}
+			gotRec := recommendedVMCPUs(tc.goos, tc.goarch, tc.hostCPUs, gotMax, tc.hostShareOverride)
+			if gotRec != tc.wantRecommended {
+				t.Fatalf("recommendedVMCPUs = %d, want %d", gotRec, tc.wantRecommended)
+			}
+			if gotRec > gotMax {
+				t.Fatalf("recommended %d exceeds max %d", gotRec, gotMax)
+			}
+		})
+	}
+}
+
+func TestHighCoreAppleSiliconNeverOverwritesSavedManualLimits(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("Apple Silicon default path")
+	}
+	oldMem, oldCPU := host.MemGiB, host.CPUs
+	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
+	host.MemGiB = func() int { return 32 }
+	host.CPUs = func() int { return 12 }
+	if prev, ok := os.LookupEnv("AGENT_VM_HOST_SHARE"); ok {
+		t.Cleanup(func() { _ = os.Setenv("AGENT_VM_HOST_SHARE", prev) })
+		_ = os.Unsetenv("AGENT_VM_HOST_SHARE")
+	}
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yaml")
+
+	// New environment without resource-limits.json gets the Apple Silicon high-core default.
+	mem, cpus, err := ConfiguredResourceLimits(configPath)
+	if err != nil || mem != AutomaticMemoryCapGiB || cpus != 9 {
+		t.Fatalf("new 12-core Apple Silicon default = %d GiB / %d vCPU (err=%v), want 8 GiB / 9 vCPU", mem, cpus, err)
+	}
+
+	// User-saved custom resource-limits.json must stay untouched.
+	customRaw := `{"automatic":false,"memory_gib":6,"cpus":4,"disk_gib":32}`
+	limitsPath := ResourceAllocationPath(configPath)
+	if err := os.WriteFile(limitsPath, []byte(customRaw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mem, cpus, err = ConfiguredResourceLimits(configPath)
+	if err != nil || mem != 6 || cpus != 4 {
+		t.Fatalf("saved manual limits altered: %d GiB / %d vCPU (err=%v), want 6 GiB / 4 vCPU", mem, cpus, err)
+	}
+	after, err := os.ReadFile(limitsPath)
+	if err != nil || string(after) != customRaw {
+		t.Fatalf("resource-limits.json modified: got %q, want %q", after, customRaw)
+	}
+}
+
 func TestWindowsVMCPUsStayBelowQEMUEventLimit(t *testing.T) {
 	for _, tc := range []struct {
 		goos       string

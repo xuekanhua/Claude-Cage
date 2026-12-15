@@ -128,6 +128,7 @@ func TestAntigravityAdapterContract(t *testing.T) {
 		},
 		UserOwnedSameNameConfig: userOwnedSameName,
 		MalformedConfig:         []byte("{not valid json"),
+		MalformedRootKeyConfig:  []byte(`{"theme":"dark","mcpServers":["not-an-object"]}`),
 	})
 }
 

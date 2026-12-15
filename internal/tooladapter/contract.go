@@ -156,6 +156,19 @@ type MCPSyncSpec struct {
 	Targets           []MCPTargetSpec
 }
 
+// ManagedMCPTarget binds a Built-in Tool's MCP target specification with its
+// owning tool ID and managed server name for registry-driven synchronization.
+type ManagedMCPTarget struct {
+	ToolID       string          `json:"tool_id"`
+	ServerName   string          `json:"server_name"`
+	Name         string          `json:"name"`
+	Format       MCPConfigFormat `json:"format"`
+	RelativePath string          `json:"relative_path"`
+	ProfileGlobs []string        `json:"profile_globs,omitempty"`
+	Transport    string          `json:"transport"`
+	RootKey      string          `json:"root_key"`
+}
+
 // MCPServerEntry describes a single managed MCP server entry to synchronize.
 type MCPServerEntry struct {
 	Name    string

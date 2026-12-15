@@ -62,6 +62,7 @@ type browserInput struct {
 	Width          int                 `json:"width,omitempty"`
 	Height         int                 `json:"height,omitempty"`
 	Scale          float64             `json:"scale,omitempty"`
+	BudgetScaled   bool                `json:"budget_scaled,omitempty"`
 	Workspace      string              `json:"workspace,omitempty"`
 	ProjectID      string              `json:"project_id,omitempty"`
 	ProjectGrant   string              `json:"grant,omitempty"`
@@ -238,6 +239,9 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 	}
 	if action == "tabs" {
 		data, err = s.browserStateForHost(data)
+	}
+	if action == "resize" && input != nil {
+		s.recordDisplayCanvas("browser", input.Width, input.Height, input.Scale, input.BudgetScaled)
 	}
 	if len(data) > browserResponseLimit {
 		return nil, errors.New("浏览器响应超出大小限制")

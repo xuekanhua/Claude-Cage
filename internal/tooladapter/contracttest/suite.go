@@ -53,6 +53,9 @@ type Fixtures struct {
 	UserOwnedSameNameConfig []byte
 	// MalformedConfig is a syntactically broken config document.
 	MalformedConfig []byte
+	// MalformedRootKeyConfig is a syntactically valid config document whose MCP
+	// root key (e.g. mcpServers / mcp_servers) has a non-table/non-object type.
+	MalformedRootKeyConfig []byte
 }
 
 // ValidateIntegrityPolicy enforces the platform verification invariant:
@@ -430,7 +433,11 @@ func runMCPSync(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
 		Headers: map[string]string{"Authorization": "Bearer token-v2"},
 	}
 
-	// 1. Fresh/empty config creates managed entry and is idempotent on repeat.
+	// 1. Fresh/empty config creates managed entry and is idempotent on repeat;
+	// removing from empty/nil is a no-op.
+	if emptyRemoved, err := adapter.RemoveManagedMCP(nil, entryV1); err != nil || emptyRemoved.Changed {
+		t.Fatalf("RemoveManagedMCP(nil): changed=%v err=%v", emptyRemoved.Changed, err)
+	}
 	fresh, err := adapter.MergeManagedMCP(nil, entryV1)
 	if err != nil {
 		t.Fatalf("MergeManagedMCP(nil): %v", err)
@@ -449,8 +456,18 @@ func runMCPSync(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
 		t.Fatalf("MergeManagedMCP is not idempotent: changed=%v", repeat.Changed)
 	}
 
-	// 2. Preserves user settings and non-managed MCP servers, supports token rotation, and removes cleanly.
+	// 2. Preserves user settings and non-managed MCP servers, supports token rotation,
+	// repeated idempotent merges, and clean remove/re-add round-trips.
 	if len(fx.UserConfig) > 0 {
+		// Removing when managed entry is absent must leave user config byte-identical.
+		noopRemove, err := adapter.RemoveManagedMCP(fx.UserConfig, entryV1)
+		if err != nil {
+			t.Fatalf("RemoveManagedMCP(UserConfig without managed): %v", err)
+		}
+		if noopRemove.Changed || !bytes.Equal(noopRemove.Data, fx.UserConfig) {
+			t.Fatal("RemoveManagedMCP modified UserConfig when managed entry was absent")
+		}
+
 		merged, err := adapter.MergeManagedMCP(fx.UserConfig, entryV1)
 		if err != nil {
 			t.Fatalf("MergeManagedMCP(UserConfig): %v", err)
@@ -464,8 +481,15 @@ func runMCPSync(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
 		if fx.AssertManagedPresent != nil {
 			fx.AssertManagedPresent(t, merged.Data, entryV1)
 		}
+		mergedRepeat, err := adapter.MergeManagedMCP(merged.Data, entryV1)
+		if err != nil {
+			t.Fatalf("MergeManagedMCP(UserConfig repeat): %v", err)
+		}
+		if mergedRepeat.Changed || !bytes.Equal(mergedRepeat.Data, merged.Data) {
+			t.Fatalf("MergeManagedMCP(UserConfig) is not idempotent on repeat: changed=%v", mergedRepeat.Changed)
+		}
 
-		// Token rotation updates the owned entry in place.
+		// Token rotation updates the owned entry in place and is idempotent on repeat.
 		rotated, err := adapter.MergeManagedMCP(merged.Data, entryV2)
 		if err != nil {
 			t.Fatalf("MergeManagedMCP(rotate): %v", err)
@@ -478,6 +502,13 @@ func runMCPSync(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
 		}
 		if fx.AssertManagedPresent != nil {
 			fx.AssertManagedPresent(t, rotated.Data, entryV2)
+		}
+		rotatedRepeat, err := adapter.MergeManagedMCP(rotated.Data, entryV2)
+		if err != nil {
+			t.Fatalf("MergeManagedMCP(rotate repeat): %v", err)
+		}
+		if rotatedRepeat.Changed || !bytes.Equal(rotatedRepeat.Data, rotated.Data) {
+			t.Fatalf("MergeManagedMCP(rotate) is not idempotent on repeat: changed=%v", rotatedRepeat.Changed)
 		}
 
 		// Removal removes only the managed entry and is idempotent.
@@ -501,6 +532,21 @@ func runMCPSync(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
 		if removedAgain.Changed {
 			t.Fatal("RemoveManagedMCP is not idempotent")
 		}
+
+		// Re-adding after removal succeeds cleanly and preserves user config.
+		readded, err := adapter.MergeManagedMCP(removed.Data, entryV2)
+		if err != nil {
+			t.Fatalf("MergeManagedMCP(re-add): %v", err)
+		}
+		if !readded.Changed {
+			t.Fatal("MergeManagedMCP(re-add): Changed=false, want true")
+		}
+		if fx.AssertUserPreserved != nil {
+			fx.AssertUserPreserved(t, readded.Data)
+		}
+		if fx.AssertManagedPresent != nil {
+			fx.AssertManagedPresent(t, readded.Data, entryV2)
+		}
 	}
 
 	// 3. Never overwrites or removes a user-owned server with the same name.
@@ -521,7 +567,7 @@ func runMCPSync(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
 		}
 	}
 
-	// 4. Malformed config is never corrupted or silently overwritten.
+	// 4. Malformed config or wrong-typed root key is never corrupted or silently overwritten.
 	if len(fx.MalformedConfig) > 0 {
 		res, err := adapter.MergeManagedMCP(fx.MalformedConfig, entryV1)
 		if !errors.Is(err, tooladapter.ErrMalformedConfig) || res.Changed || !bytes.Equal(res.Data, fx.MalformedConfig) {
@@ -530,6 +576,16 @@ func runMCPSync(t *testing.T, adapter tooladapter.ToolAdapter, fx Fixtures) {
 		res, err = adapter.RemoveManagedMCP(fx.MalformedConfig, entryV1)
 		if !errors.Is(err, tooladapter.ErrMalformedConfig) || res.Changed || !bytes.Equal(res.Data, fx.MalformedConfig) {
 			t.Fatalf("RemoveManagedMCP(malformed): changed=%v err=%v", res.Changed, err)
+		}
+	}
+	if len(fx.MalformedRootKeyConfig) > 0 {
+		res, err := adapter.MergeManagedMCP(fx.MalformedRootKeyConfig, entryV1)
+		if !errors.Is(err, tooladapter.ErrMalformedConfig) || res.Changed || !bytes.Equal(res.Data, fx.MalformedRootKeyConfig) {
+			t.Fatalf("MergeManagedMCP(malformed root key): changed=%v err=%v", res.Changed, err)
+		}
+		res, err = adapter.RemoveManagedMCP(fx.MalformedRootKeyConfig, entryV1)
+		if !errors.Is(err, tooladapter.ErrMalformedConfig) || res.Changed || !bytes.Equal(res.Data, fx.MalformedRootKeyConfig) {
+			t.Fatalf("RemoveManagedMCP(malformed root key): changed=%v err=%v", res.Changed, err)
 		}
 	}
 }

@@ -82,8 +82,15 @@ func MergeManagedMCPJSON(existing []byte, rootKey string, entry MCPServerEntry) 
 		return MCPSyncResult{Data: existing, Changed: false}, nil
 	}
 
-	servers, _ := doc[rootKey].(map[string]any)
-	if servers == nil {
+	rawServers, hasRoot := doc[rootKey]
+	var servers map[string]any
+	if hasRoot && rawServers != nil {
+		var ok bool
+		servers, ok = rawServers.(map[string]any)
+		if !ok {
+			return MCPSyncResult{Data: existing, Changed: false}, ErrMalformedConfig
+		}
+	} else {
 		servers = map[string]any{}
 	}
 	desired := buildJSONServerObject(entry)
@@ -120,9 +127,13 @@ func RemoveManagedMCPJSON(existing []byte, rootKey string, entry MCPServerEntry)
 	if err != nil {
 		return MCPSyncResult{Data: existing, Changed: false}, err
 	}
-	servers, ok := doc[rootKey].(map[string]any)
-	if !ok {
+	rawServers, hasRoot := doc[rootKey]
+	if !hasRoot || rawServers == nil {
 		return MCPSyncResult{Data: existing, Changed: false}, nil
+	}
+	servers, ok := rawServers.(map[string]any)
+	if !ok {
+		return MCPSyncResult{Data: existing, Changed: false}, ErrMalformedConfig
 	}
 	current, exists := servers[entry.Name]
 	if !exists {

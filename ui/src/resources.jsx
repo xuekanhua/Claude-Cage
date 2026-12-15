@@ -5,6 +5,8 @@ import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
 
 const gib = (bytes) => `${(bytes / 1073741824).toFixed(1)} GiB`;
+const megapixels = (pixels) => `${(pixels / 1_000_000).toFixed(2)} MP`;
+const budgetMegapixels = (pixels) => `${(pixels / 1_000_000).toFixed(1)} MP`;
 const allocationFrom = (data) => ({
   automatic: data.automatic,
   memory_gib: data.memory_gib,
@@ -157,6 +159,12 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
       <div className="setting-summary-row"><span>{tr("CPU 使用率")}</span><strong>{fresh && Number.isFinite(observation.cpu_percent) ? tr("{0}% / {1} 个核心", (observation.cpu_percent.toFixed(0)), (observation.cpus)) : tr("等待采样")}</strong></div>
       {data.configured_disk_bytes > 0 && <div className="setting-summary-row"><span>{tr("环境硬盘用量")}</span><strong>{fresh && guest?.disk_total_bytes ? `${gib(guest.disk_used_bytes)} / ${gib(guest.disk_total_bytes)}` : tr("等待采样")}</strong></div>}
       {data.host_disk_allocated_bytes > 0 && <div className="setting-summary-row"><span>{tr("主机硬盘实际占用")}</span><strong>{gib(data.host_disk_allocated_bytes)}</strong></div>}
+      {data.display?.width > 0 && data.display?.height > 0 && <>
+        <div className="setting-summary-row"><span>{tr("当前画布分辨率")}</span><strong>{`${data.display.width} × ${data.display.height}${data.display.scale > 0 ? ` (${Number(data.display.scale.toFixed(2))}x)` : ""}`}</strong></div>
+        <div className="setting-summary-row"><span>{tr("画布像素总量")}</span><strong>{data.display.pixel_budget > 0 ? `${megapixels(data.display.pixels)} / ${budgetMegapixels(data.display.pixel_budget)}` : megapixels(data.display.pixels)}</strong></div>
+        <div className="setting-summary-row"><span>{tr("像素预算缩放")}</span><strong>{data.display.budget_scaled ? tr("已触发像素预算缩放") : tr("未触发缩放")}</strong></div>
+        {data.display.budget_scaled && <p className="field-help" role="status">{tr("当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。")}</p>}
+      </>}
       {fresh && guest?.oom_kills > 0 && <p className="field-help" role="status">{tr("本次环境启动后，系统因内存不足终止过") + " "}{guest.oom_kills}{" " + tr("个进程。请降低重任务的并行数量，或使用内存更多的主机。")}</p>}
       {(observation?.pressure || observation?.host_pressure) && <p className="field-help" role="status">{observation.host_pressure ? tr("主机内存紧张，暂缓扩大分配。") : tr("环境内存紧张，正在上限内增加可用内存。达到上限后请减少同时运行的任务。")}</p>}
     </div>}
