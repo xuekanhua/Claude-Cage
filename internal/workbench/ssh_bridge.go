@@ -2,9 +2,13 @@ package workbench
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -12,25 +16,30 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/sshbridge"
 )
 
 const hostSSHBridgePort = 18964
 
 type hostSSHBridgeState struct {
-	mu             sync.Mutex
-	relay          *sshbridge.Relay
-	tunnelCancel   context.CancelFunc
-	tunnelDone     chan struct{}
-	tunnelEndpoint string
-	synced         bool
-	lastSyncedAt   time.Time
-	lastError      string
+	mu              sync.Mutex
+	relay           *sshbridge.Relay
+	watcher         *sshbridge.Watcher
+	tunnelCancel    context.CancelFunc
+	tunnelDone      chan struct{}
+	tunnelEndpoint  string
+	synced          bool
+	lastFingerprint string
+	lastSyncedAt    time.Time
+	lastError       string
 
 	// Test-only overrides (unused in production).
 	hostConfigPath string
 	guestOverride  Guest
 	noTunnel       bool
+	watchDebounce  time.Duration
+	openDirFn      func(context.Context, string) error
 }
 
 func (s *Server) sshBridgeHostConfigPath() string {
@@ -85,6 +94,7 @@ func (s *Server) ensureHostSSHBridge() error {
 	s.sshBridge.mu.Unlock()
 
 	if !cfg.Enabled {
+		s.closeSSHBridgeWatcher()
 		if !wasActive {
 			return nil
 		}
@@ -95,6 +105,7 @@ func (s *Server) ensureHostSSHBridge() error {
 	if !ready {
 		return nil
 	}
+	_ = s.ensureSSHBridgeWatcher()
 	if wasActive && (noTunnel || tunnelAlive) {
 		return nil
 	}
@@ -103,7 +114,93 @@ func (s *Server) ensureHostSSHBridge() error {
 	return s.applyHostSSHBridge(ctx, false)
 }
 
+func (s *Server) ensureSSHBridgeWatcher() error {
+	if s.clientOnly || s.profile == "" {
+		return nil
+	}
+	s.mu.Lock()
+	closing := s.closing
+	s.mu.Unlock()
+	if closing {
+		return nil
+	}
+
+	s.sshBridge.mu.Lock()
+	if s.sshBridge.watcher != nil {
+		s.sshBridge.mu.Unlock()
+		return nil
+	}
+	hostCfg := s.sshBridge.hostConfigPath
+	debounce := s.sshBridge.watchDebounce
+	s.sshBridge.mu.Unlock()
+
+	if hostCfg == "" {
+		hostCfg = sshbridge.DefaultHostConfigPath()
+	}
+	w, err := sshbridge.NewWatcher(sshbridge.WatcherOptions{
+		HostConfigPath: hostCfg,
+		KeysDir:        sshbridge.KeysDir(s.profile),
+		Debounce:       debounce,
+		OnChange:       s.handleSSHBridgeWatchChange,
+	})
+	if err != nil {
+		diagnostics.Log("warn", "ssh-bridge", fmt.Sprintf("watcher start error=%v", err))
+		return err
+	}
+
+	s.sshBridge.mu.Lock()
+	if s.sshBridge.watcher != nil {
+		s.sshBridge.mu.Unlock()
+		_ = w.Close()
+		return nil
+	}
+	s.sshBridge.watcher = w
+	s.sshBridge.mu.Unlock()
+	return nil
+}
+
+func (s *Server) handleSSHBridgeWatchChange(ctx context.Context) {
+	if s.clientOnly || ctx.Err() != nil {
+		return
+	}
+	cfg, err := sshbridge.LoadConfig(s.profile)
+	if err != nil || !cfg.Enabled {
+		return
+	}
+	if !s.sshBridgeReady() {
+		return
+	}
+	_, plan, err := sshbridge.Inspect(s.profile, s.sshBridgeHostConfigPath())
+	if err != nil {
+		diagnostics.Log("warn", "ssh-bridge", fmt.Sprintf("watch inspect error=%v", err))
+		return
+	}
+	fp := syncPlanFingerprint(plan)
+	s.sshBridge.mu.Lock()
+	unchanged := s.sshBridge.synced && s.sshBridge.lastFingerprint == fp
+	s.sshBridge.mu.Unlock()
+	if unchanged {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := s.applyHostSSHBridge(syncCtx, false); err != nil {
+		diagnostics.Log("warn", "ssh-bridge", fmt.Sprintf("watch auto-sync error=%v", err))
+	}
+}
+
+func (s *Server) closeSSHBridgeWatcher() {
+	s.sshBridge.mu.Lock()
+	watcher := s.sshBridge.watcher
+	s.sshBridge.watcher = nil
+	s.sshBridge.mu.Unlock()
+	if watcher != nil {
+		_ = watcher.Close()
+	}
+}
+
 func (s *Server) closeHostSSHBridge() {
+	s.closeSSHBridgeWatcher()
 	s.sshBridge.mu.Lock()
 	relay := s.sshBridge.relay
 	cancel := s.sshBridge.tunnelCancel
@@ -113,6 +210,7 @@ func (s *Server) closeHostSSHBridge() {
 	s.sshBridge.tunnelDone = nil
 	s.sshBridge.tunnelEndpoint = ""
 	s.sshBridge.synced = false
+	s.sshBridge.lastFingerprint = ""
 	s.sshBridge.mu.Unlock()
 
 	if cancel != nil {
@@ -135,6 +233,7 @@ func (s *Server) stopSSHBridgeTransportLocked() {
 	s.sshBridge.tunnelDone = nil
 	s.sshBridge.tunnelEndpoint = ""
 	s.sshBridge.synced = false
+	s.sshBridge.lastFingerprint = ""
 	s.sshBridge.mu.Unlock()
 
 	if cancel != nil {
@@ -268,9 +367,35 @@ func (s *Server) applyHostSSHBridge(ctx context.Context, cleanGuestIfDisabled bo
 	}
 
 	s.sshBridge.synced = true
+	s.sshBridge.lastFingerprint = syncPlanFingerprint(plan)
 	s.sshBridge.lastSyncedAt = time.Now()
 	s.sshBridge.lastError = ""
 	return nil
+}
+
+func syncPlanFingerprint(plan *sshbridge.SyncPlan) string {
+	if plan == nil {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(plan.GuestConfig))
+	_, _ = h.Write([]byte{0})
+	for _, t := range plan.Allowlist {
+		_, _ = fmt.Fprintf(h, "%s:%d\n", t.Host, t.Port)
+	}
+	_, _ = h.Write([]byte{0})
+	names := make([]string, 0, len(plan.Keys))
+	for k := range plan.Keys {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		_, _ = h.Write([]byte(name))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(plan.Keys[name])
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *Server) startSSHBridgeTunnel(useUnix bool, guestSocketPath, relayAddr string) (context.CancelFunc, chan struct{}, error) {
@@ -387,6 +512,9 @@ func (s *Server) setSSHBridge(w http.ResponseWriter, r *http.Request) {
 	}
 	if next.Enabled {
 		_, _ = sshbridge.EnsureKeysDir(s.profile)
+		_ = s.ensureSSHBridgeWatcher()
+	} else {
+		s.closeSSHBridgeWatcher()
 	}
 	syncCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
@@ -448,6 +576,52 @@ func (s *Server) syncSSHBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, status)
+}
+
+func (s *Server) openSSHBridgeKeysDir(w http.ResponseWriter, r *http.Request) {
+	dir, err := sshbridge.EnsureKeysDir(s.profile)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	s.sshBridge.mu.Lock()
+	opener := s.sshBridge.openDirFn
+	s.sshBridge.mu.Unlock()
+	if opener == nil {
+		opener = openHostSSHKeysDir
+	}
+	openCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if err := opener(openCtx, dir); err != nil {
+		diagnostics.Log("info", "ssh-bridge", fmt.Sprintf("open keys dir fallback err=%v", err))
+		jsonReply(w, map[string]any{
+			"ok":       true,
+			"opened":   false,
+			"keys_dir": dir,
+			"message":  "已确保专用密钥目录存在，但当前环境无法自动打开文件管理器，请手动前往该目录。",
+		})
+		return
+	}
+	jsonReply(w, map[string]any{
+		"ok":       true,
+		"opened":   true,
+		"keys_dir": dir,
+	})
+}
+
+func openHostSSHKeysDir(ctx context.Context, dir string) error {
+	if err := launchHostFile(ctx, dir, true); err == nil {
+		return nil
+	} else if runtime.GOOS == "linux" {
+		cmd := exec.CommandContext(ctx, "xdg-open", dir)
+		host.HideCommandWindow(cmd)
+		if cmd.Run() == nil {
+			return nil
+		}
+		return err
+	} else {
+		return err
+	}
 }
 
 func isClosedChan(ch chan struct{}) bool {

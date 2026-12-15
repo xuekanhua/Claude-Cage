@@ -23,6 +23,7 @@ require (
 	github.com/containerd/continuity v0.5.0
 	github.com/coreos/go-semver v0.3.1
 	github.com/docker/go-units v0.5.0
+	github.com/fsnotify/fsnotify v1.8.0
 	github.com/google/uuid v1.6.0
 	github.com/ip2location/ip2proxy-go/v4 v4.2.0
 	github.com/klauspost/compress v1.18.5
@@ -75,7 +76,6 @@ require (
 	github.com/djherbis/times v1.6.0 // indirect
 	github.com/elliotchance/orderedmap v1.8.0 // indirect
 	github.com/fatih/color v1.19.0 // indirect
-	github.com/fsnotify/fsnotify v1.8.0 // indirect
 	github.com/go-ini/ini v1.67.0 // indirect
 	github.com/goccy/go-json v0.10.6 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/sshbridge"
 )
@@ -160,5 +161,137 @@ Host new-unapproved
 	gotKH, err := os.ReadFile(filepath.Join(guestSSHDir, "known_hosts"))
 	if err != nil || string(gotKH) != knownHosts {
 		t.Fatalf("known_hosts modified on disable: %q err=%v", gotKH, err)
+	}
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for condition: %s", desc)
+}
+
+func TestWorkbenchSSHBridge_WatcherAutoSyncsApprovedEditsAndKeysWithoutAutoApprovingNewAlias(t *testing.T) {
+	s := testServer(t)
+	t.Cleanup(func() { s.closeHostSSHBridge() })
+
+	guest := newLocalGuest(t)
+	hostSSHDir := filepath.Join(t.TempDir(), "host-ssh")
+	if err := os.MkdirAll(hostSSHDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hostConfig := filepath.Join(hostSSHDir, "config")
+	if err := os.WriteFile(hostConfig, []byte(`
+Host prod
+  HostName 10.20.30.40
+  Port 2222
+  User deploy
+  IdentityFile ~/.ssh/prod_key
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	s.ready = true
+	s.sshBridge.hostConfigPath = hostConfig
+	s.sshBridge.guestOverride = guest
+	s.sshBridge.noTunnel = true
+	s.sshBridge.watchDebounce = 50 * time.Millisecond
+
+	// Enable bridge and approve prod (prod_key is initially missing).
+	w := request(s, "POST", "/api/ssh-bridge", s.origin, `{"enabled":true,"approved_aliases":["prod"]}`, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/ssh-bridge status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	if err := s.ensureSSHBridgeWatcher(); err != nil {
+		t.Fatalf("ensureSSHBridgeWatcher: %v", err)
+	}
+
+	guestCfgPath := filepath.Join(guest.home, ".ssh", "config")
+	guestKeyPath := filepath.Join(guest.home, ".ssh", "cage-keys", "prod_key")
+
+	// 1. Edit approved alias prod (Port 2222 -> 2288) and add a new unapproved alias "new-box".
+	if err := os.WriteFile(hostConfig, []byte(`
+Host prod
+  HostName 10.20.30.40
+  Port 2288
+  User deploy
+  IdentityFile ~/.ssh/prod_key
+
+Host new-box
+  HostName 10.20.30.99
+  User ops
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	waitUntil(t, 4*time.Second, "guest config auto-synced to Port 2288", func() bool {
+		b, err := os.ReadFile(guestCfgPath)
+		return err == nil && strings.Contains(string(b), "Port 2288")
+	})
+
+	// Confirm new-box was NOT synced and stays unchecked + marked IsNew=true.
+	cfgBytes, err := os.ReadFile(guestCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cfgBytes), "new-box") || strings.Contains(string(cfgBytes), "10.20.30.99") {
+		t.Fatalf("newly added host alias must NOT be auto-synced:\n%s", cfgBytes)
+	}
+	w = request(s, "GET", "/api/ssh-bridge", "", "", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/ssh-bridge = %d", w.Code)
+	}
+	var st sshbridge.Status
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Allowlist) != 1 || st.Allowlist[0].Port != 2288 {
+		t.Fatalf("expected relay allowlist updated to port 2288 only, got %+v", st.Allowlist)
+	}
+	var foundNew bool
+	for _, a := range st.Aliases {
+		if a.Name == "new-box" {
+			foundNew = true
+			if a.Approved || !a.IsNew {
+				t.Fatalf("expected new-box approved=false is_new=true, got %+v", a)
+			}
+		}
+	}
+	if !foundNew {
+		t.Fatalf("expected new-box in aliases, got %+v", st.Aliases)
+	}
+	if len(st.MissingKeys) != 1 || st.MissingKeys[0].KeyName != "prod_key" {
+		t.Fatalf("expected prod_key initially missing, got %+v", st.MissingKeys)
+	}
+
+	// 2. Place prod_key into ~/.claude-cage/ssh/keys/: watcher must auto-sync key and clear MissingKeys.
+	keysDir, err := sshbridge.EnsureKeysDir(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keysDir, "prod_key"), []byte("AUTO-SYNCED-KEY"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	waitUntil(t, 4*time.Second, "prod_key auto-synced to guest cage-keys", func() bool {
+		b, err := os.ReadFile(guestKeyPath)
+		return err == nil && string(b) == "AUTO-SYNCED-KEY"
+	})
+
+	w = request(s, "GET", "/api/ssh-bridge", "", "", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/ssh-bridge = %d", w.Code)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.MissingKeys) != 0 {
+		t.Fatalf("expected missing keys cleared after placing prod_key, got %+v", st.MissingKeys)
 	}
 }

@@ -36,6 +36,9 @@ export function operationName(path = "", method = "GET") {
   if (path.startsWith("/environment/")) return "更新环境";
   if (path.startsWith("/input/files") || path.startsWith("/browser/files")) return "传递文件";
   if (path.startsWith("/tailscale")) return reading ? "读取 Tailscale 状态" : "操作 Tailscale";
+  if (path === "/ssh-bridge/open-keys-dir") return "打开 SSH 密钥目录";
+  if (path === "/ssh-bridge/sync") return "同步 Host SSH Bridge";
+  if (path.startsWith("/ssh-bridge")) return reading ? "读取 Host SSH Bridge 状态" : "更新 Host SSH Bridge 配置";
   if (path.startsWith("/browser")) return "操作浏览器";
   if (path === "/proxy/local-configs") return "查找本机代理配置";
   if (path === "/proxy/import-local") return "导入本机代理配置";

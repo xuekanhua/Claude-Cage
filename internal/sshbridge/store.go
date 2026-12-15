@@ -66,12 +66,18 @@ func LoadConfig(profileDir string) (Config, error) {
 		return Config{ApprovedAliases: []string{}}, fmt.Errorf("ssh-bridge.json 格式无效：%w", err)
 	}
 	cfg.ApprovedAliases = cleanAliases(cfg.ApprovedAliases)
+	if len(cfg.KnownAliases) > 0 {
+		cfg.KnownAliases = cleanAliases(cfg.KnownAliases)
+	}
 	return cfg, nil
 }
 
 // SaveConfig atomically writes ssh-bridge.json with strict private file permissions.
 func SaveConfig(profileDir string, cfg Config) error {
 	cfg.ApprovedAliases = cleanAliases(cfg.ApprovedAliases)
+	if len(cfg.KnownAliases) > 0 {
+		cfg.KnownAliases = cleanAliases(cfg.KnownAliases)
+	}
 	if err := host.EnsurePrivateDir(profileDir); err != nil {
 		return err
 	}
@@ -124,6 +130,7 @@ func ApplySelection(current Config, parsed *ParsedHostConfig, update SelectionUp
 	next := Config{
 		Enabled:         current.Enabled,
 		ApprovedAliases: slices.Clone(cleanAliases(current.ApprovedAliases)),
+		KnownAliases:    slices.Clone(cleanAliases(current.KnownAliases)),
 	}
 	if update.Enabled != nil {
 		next.Enabled = *update.Enabled
@@ -167,6 +174,14 @@ func ApplySelection(current Config, parsed *ParsedHostConfig, update SelectionUp
 		}
 		next.ApprovedAliases = cleanAliases(kept)
 	}
+	if parsed != nil {
+		known := make([]string, 0, len(parsed.Aliases)+len(next.ApprovedAliases))
+		for _, a := range parsed.Aliases {
+			known = append(known, a.Name)
+		}
+		known = append(known, next.ApprovedAliases...)
+		next.KnownAliases = cleanAliases(known)
+	}
 	return next, nil
 }
 
@@ -201,11 +216,19 @@ func Inspect(profileDir, hostConfigPath string) (Status, *SyncPlan, error) {
 	for _, a := range cfg.ApprovedAliases {
 		approvedSet[a] = true
 	}
+	knownSet := make(map[string]bool, len(cfg.KnownAliases))
+	for _, a := range cfg.KnownAliases {
+		knownSet[a] = true
+	}
+	trackNew := len(cfg.KnownAliases) > 0
 
 	aliases := make([]AliasInfo, 0, len(parsed.Aliases))
 	for _, a := range parsed.Aliases {
 		item := a
 		item.Approved = approvedSet[a.Name]
+		if trackNew && !item.Approved && !knownSet[a.Name] {
+			item.IsNew = true
+		}
 		if item.OriginalProxyCmd != "" {
 			item.ProxyCommandWarning = fmt.Sprintf("宿主机 ProxyCommand (%s) 将在同步时替换为 Host SSH Bridge 中继指令", item.OriginalProxyCmd)
 		}
