@@ -3796,5 +3796,7 @@
   "打开 SSH 密钥目录": "ምኽፋት ኣቃፊ መፍትሕ SSH",
   "同步 Host SSH Bridge": "ምስምማዕ Host SSH Bridge",
   "读取 Host SSH Bridge 状态": "ምንባብ ኩነታት Host SSH Bridge",
-  "更新 Host SSH Bridge 配置": "ምሕዳስ ውቅር Host SSH Bridge"
+  "更新 Host SSH Bridge 配置": "ምሕዳስ ውቅር Host SSH Bridge",
+  "在浏览器中打开": "ኣብ መርበብ ሓበሬታ ክፈት",
+  "在浏览器中打开 {0}": "{0} ኣብ መርበብ ሓበሬታ ክፈት"
 }

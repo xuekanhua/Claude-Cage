@@ -3796,5 +3796,7 @@
   "打开 SSH 密钥目录": "فتح مجلد مفاتيح SSH",
   "同步 Host SSH Bridge": "مزامنة Host SSH Bridge",
   "读取 Host SSH Bridge 状态": "قراءة حالة Host SSH Bridge",
-  "更新 Host SSH Bridge 配置": "تحديث إعدادات Host SSH Bridge"
+  "更新 Host SSH Bridge 配置": "تحديث إعدادات Host SSH Bridge",
+  "在浏览器中打开": "فتح في المتصفح",
+  "在浏览器中打开 {0}": "فتح {0} في المتصفح"
 }

@@ -3796,5 +3796,7 @@
   "打开 SSH 密钥目录": "SSH key ဖိုလ်ဒါဖွင့်ခြင်း",
   "同步 Host SSH Bridge": "Host SSH Bridge ချိန်ကိုက်ခြင်း",
   "读取 Host SSH Bridge 状态": "Host SSH Bridge အခြေအနေ ဖတ်ခြင်း",
-  "更新 Host SSH Bridge 配置": "Host SSH Bridge ပြင်ဆင်မှု အပ်ဒိတ်လုပ်ခြင်း"
+  "更新 Host SSH Bridge 配置": "Host SSH Bridge ပြင်ဆင်မှု အပ်ဒိတ်လုပ်ခြင်း",
+  "在浏览器中打开": "ဘရောက်ဇာတွင် ဖွင့်ရန်",
+  "在浏览器中打开 {0}": "ဘရောက်ဇာတွင် {0} ကို ဖွင့်ရန်"
 }

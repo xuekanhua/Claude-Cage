@@ -104,6 +104,7 @@ type Server struct {
 	jobs                                             jobManager
 	desktopAppOps                                    desktopAppOpManager
 	desktopAppOpRunner                               func(context.Context, desktopAppTarget, string) error
+	desktopAppGuest                                  Guest
 	desktopOnboardingUntil                           time.Time
 	desktopOnboardingReleased                        bool
 	ready                                            bool
@@ -911,6 +912,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	view := map[string]any{
 		"account_desktops_supported": s.accountDesktopsSupported(),
+		"builtin_desktop_apps":       builtinDesktopAppsList(),
 		"desktop_catalog_revision":   s.desktopCatalogRevision.Load(),
 		"projects":                   projects, "project_groups": groups, "ready": s.ready, "vm_running": running,
 		"workspace": s.workspaceLocked(), "environment_directory": s.environmentDir(),

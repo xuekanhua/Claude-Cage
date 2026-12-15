@@ -3796,5 +3796,7 @@
   "打开 SSH 密钥目录": "Адкрыццё каталога ключоў SSH",
   "同步 Host SSH Bridge": "Сінхранізацыя Host SSH Bridge",
   "读取 Host SSH Bridge 状态": "Чытанне статусу Host SSH Bridge",
-  "更新 Host SSH Bridge 配置": "Абнаўленне канфігурацыі Host SSH Bridge"
+  "更新 Host SSH Bridge 配置": "Абнаўленне канфігурацыі Host SSH Bridge",
+  "在浏览器中打开": "Адкрыць у браўзеры",
+  "在浏览器中打开 {0}": "Адкрыць {0} у браўзеры"
 }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Monitor, RefreshCw, Trash2 } from "lucide-react";
+import { Download, Globe2, Monitor, RefreshCw, Trash2 } from "lucide-react";
 import { api, nativeAvailable } from "./api";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { DesktopPane } from "./account-desktops";
@@ -18,7 +18,7 @@ export const desktopAppPath = (plugin, app) =>
 // environment: installed from the vendor's source at its latest release,
 // updated from here, and shown in a display of its own.
 export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refreshSignal = 0, onRunningChange, onInstanceChange, onControl, status, uploads = [], visible = true, keyboard, systemClipboard = true, displayPreset,
-  onStatus, onFallback, onConfirm, onDetails, onProjectOpened }) {
+  onStatus, onFallback, onConfirm, onDetails, onProjectOpened, onOpenBrowser }) {
   const tr = useTranslation();
   const path = desktopAppPath(plugin, app.id);
   const windowVisible = useWindowVisibility();
@@ -264,6 +264,11 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
                   {tr("重新读取状态")}
                 </button>
               ) : null}
+              {app.browserUrl && onOpenBrowser && (
+                <button className="quiet-button" disabled={!status?.ready} onClick={() => onOpenBrowser(app.browserUrl)}>
+                  <Globe2 size={15} />{tr("在浏览器中打开")}
+                </button>
+              )}
             </div>
           </div>
         )}

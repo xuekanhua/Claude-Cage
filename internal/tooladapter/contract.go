@@ -66,6 +66,8 @@ type DesktopAppSpec struct {
 	BrowserFallbackURL    string
 	SourceType            string
 	PackageName           string
+	Command               []string
+	Packages              []string
 	AllowedHTTPSHosts     []string
 	AllowedURLPrefixes    []string
 	SigningKeyFingerprint string

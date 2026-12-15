@@ -48,7 +48,7 @@ import { TailscalePanel } from "./tailscale";
 import { HostPluginsPanel, pluginPages, pluginPageTitle, useHostPlugins } from "./host-plugins";
 import { HostApprovalOverlay } from "./host-approval-modal";
 import { PluginView, FloatingPluginView } from "./plugin-view";
-import { pluginNavigation } from "./plugin-desktop-app-state.mjs";
+import { workspaceDesktopNavigation } from "./plugin-desktop-app-state.mjs";
 import { PluginDesktopApp, desktopAppPath } from "./plugin-desktop-app";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 import { useCLISessions, desktopSessionRequest, sessionsChanged } from "./cli-sessions";
@@ -391,7 +391,11 @@ function App() {
   const pluginsAvailable = Boolean(status?.local_vm_storage) || remotePluginsSupported;
   // The plugin list stays current, slowly, so plugin pages can sit in the main sidebar.
   const hostPlugins = useHostPlugins(pluginsAvailable && (pluginSidebar || managementPage === "plugins" ? true : "light"));
-  const { pages, openPage, desktopAppPages } = pluginNavigation(pluginPages(hostPlugins), pluginView, status);
+  const { builtinDesktopApps, pages, openPage, desktopAppPages } = workspaceDesktopNavigation({
+    pluginPages: pluginsAvailable ? pluginPages(hostPlugins) : [],
+    selected: pluginView,
+    status,
+  });
   const pluginDesktopOpen = managementPage === "plugin-view" && openPage?.kind === "desktop-app";
   const floatingPages = floatingPluginViews
     .map(key => pages.find(page => page.key === key && page.floating))
@@ -2202,6 +2206,14 @@ function App() {
             onDefaultDesktopStop={stopDefaultDesktop}
             accountDesktops={status.account_desktops_supported ? accountDesktops : null}
             onDesktopRename={(desktop) => setRename({ id: desktop.id, title: desktop.label || "", desktop: true })}
+            builtinDesktops={{
+              apps: builtinDesktopApps,
+              selected: managementPage === "plugin-view" ? pluginView : "",
+              running: pluginDesktopRunning,
+              onOpen: openPluginView,
+              onStop: stopPluginDesktopApp,
+              onBrowser: (url) => openBrowserPage(url),
+            }}
             onClaudeDesktop={async () => {
               const catalog = accountDesktops.catalog || await accountDesktops.refresh(true);
               const target = fallbackDesktopInstance(catalog);
@@ -2285,6 +2297,7 @@ function App() {
                   keyboard={status.keyboard} systemClipboard={browser.capabilities?.systemClipboard !== false}
                   displayPreset={settings ? normalizeDisplayPreset(settings.display_preset, Boolean(settings.balanced_display)) : undefined}
                   onStatus={notify} onFallback={(text, message) => setTransfer({ text, message })} onConfirm={confirm} onDetails={() => setDetails(true)}
+                  onOpenBrowser={openPage.browserUrl ? (url) => openBrowserPage(url) : undefined}
                   onProjectOpened={async () => { await refreshSettings(); await refreshStatus.current?.(); }} />
                 : managementPage === "plugin-view" && pluginView.startsWith("app:") ? <p>{tr("此环境不支持")}</p>
                 : managementPage === "plugin-view" ? <PluginView key={`${currentClient.connection_id || "local"}:${pluginView}`} plugin={openPage?.plugin || pluginView.split("/")[0]} view={openPage?.view || { id: pluginView.split("/")[1] || "" }}

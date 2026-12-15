@@ -272,6 +272,7 @@ export function WorkspaceSidebar({
   accountDesktops,
   onDesktopRename,
   desktopOpen,
+  builtinDesktops,
   onEditor,
   onSettings,
   onAccountConfirm,
@@ -432,6 +433,55 @@ export function WorkspaceSidebar({
             )}
           </div>
         )}
+        {builtinDesktops?.apps?.map((app) => {
+          const isSelected = builtinDesktops.selected === app.key;
+          const isRunning = !app.unsupported && Boolean(builtinDesktops.running?.[app.key]);
+          return (
+            <div key={app.key} className={`account-desktop-row ${isSelected ? "active" : ""}`}>
+              <button
+                className="sidebar-link"
+                aria-current={isSelected ? "page" : undefined}
+                onClick={() => builtinDesktops.onOpen?.(app)}
+                disabled={app.unsupported}
+                title={app.unsupported ? tr("此环境不支持") : undefined}
+                aria-label={app.unsupported ? undefined : tr("打开 {0}", app.title)}
+              >
+                <Monitor size={17} />
+                {app.title}
+                {app.unsupported && <small>{tr("此环境不支持")}</small>}
+                {isRunning ? <span className="account-desktop-status" aria-hidden="true">●</span> : null}
+              </button>
+              {((app.browserUrl && builtinDesktops.onBrowser) || (isRunning && builtinDesktops.onStop)) && (
+                <div className="terminal-row-actions" role="group" aria-label={tr("{0} 的操作", app.title)}>
+                  {app.browserUrl && builtinDesktops.onBrowser && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={tr("在浏览器中打开 {0}", app.title)}
+                      title={tr("在浏览器中打开 {0}", app.title)}
+                      disabled={!ready || busy}
+                      onClick={() => builtinDesktops.onBrowser(app.browserUrl)}
+                    >
+                      <Globe2 size={14} />
+                    </button>
+                  )}
+                  {isRunning && builtinDesktops.onStop && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={tr("关闭应用")}
+                      title={tr("关闭应用")}
+                      disabled={!running || busy}
+                      onClick={(event) => builtinDesktops.onStop(app, event.currentTarget)}
+                    >
+                      <Power size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
         <button className={`sidebar-link ${claudeAccountsOpen ? "selected" : ""}`} onClick={onClaudeAccounts}
           aria-current={claudeAccountsOpen ? "page" : undefined}>
           <UsersRound size={17} />{tr("Claude 账号管理")}

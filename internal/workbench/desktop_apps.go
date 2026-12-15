@@ -21,6 +21,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -46,15 +47,24 @@ func desktopAppInstance(plugin, app string) string {
 }
 
 type desktopAppTarget struct {
-	plugin string
-	dir    string
-	app    hostbridge.DesktopApp
-	id     string
+	plugin       string
+	dir          string
+	app          hostbridge.DesktopApp
+	id           string
+	builtin      bool
+	urlPrefixes  []string
+	integrity    tooladapter.IntegrityPolicy
+	resolverBody []byte
+	resolverKind string
+	resolverArgs []string
 }
 
-// desktopAppTarget finds an application of an enabled plugin that this
-// version of the application can run.
+// desktopAppTarget finds a first-class built-in Guest Desktop App or an
+// application contributed by an enabled plugin that this version can run.
 func (s *Server) desktopAppTarget(plugin, app string) (desktopAppTarget, bool) {
+	if target, ok := builtinDesktopAppTarget(plugin, app); ok {
+		return target, true
+	}
 	manifest, ok := s.hostViewManifest(plugin)
 	if !ok || manifest.Kind != hostbridge.KindGuest || manifest.Contributes == nil {
 		return desktopAppTarget{}, false
@@ -72,8 +82,15 @@ func (s *Server) desktopAppTarget(plugin, app string) (desktopAppTarget, bool) {
 	return desktopAppTarget{}, false
 }
 
+func (s *Server) appGuest() Guest {
+	if s.desktopAppGuest != nil {
+		return s.desktopAppGuest
+	}
+	return s.link()
+}
+
 // desktopAppVariables are the installer's inputs, as shell assignments of
-// values the manifest check has already limited.
+// values the manifest or built-in adapter check has already limited.
 func desktopAppVariables(t desktopAppTarget) (string, error) {
 	command, err := json.Marshal(t.app.Command)
 	if err != nil {
@@ -81,7 +98,23 @@ func desktopAppVariables(t desktopAppTarget) (string, error) {
 	}
 	source := t.app.Source
 	resolver, kind, args := "", "", "[]"
-	if len(source.Resolve) > 0 {
+	if len(t.resolverBody) > 0 {
+		if len(t.resolverBody) > desktopAppResolverLimit {
+			return "", errors.New("插件的版本解析程序过大")
+		}
+		encoded, err := json.Marshal(t.resolverArgs)
+		if err != nil {
+			return "", err
+		}
+		resolver = base64.StdEncoding.EncodeToString(t.resolverBody)
+		kind = t.resolverKind
+		if kind == "" {
+			kind = "py"
+		}
+		if t.resolverArgs != nil {
+			args = string(encoded)
+		}
+	} else if len(source.Resolve) > 0 {
 		program, err := os.ReadFile(filepath.Join(t.dir, filepath.FromSlash(source.Resolve[0])))
 		if err != nil {
 			return "", fmt.Errorf("读取插件的版本解析程序：%w", err)
@@ -98,6 +131,14 @@ func desktopAppVariables(t desktopAppTarget) (string, error) {
 			kind = "py"
 		}
 	}
+	requireStrongHash := "0"
+	if t.integrity.RequireStrongHash {
+		requireStrongHash = "1"
+	}
+	allowGCSCRC32C := "0"
+	if t.integrity.AllowGCSCRC32CFallback {
+		allowGCSCRC32C = "1"
+	}
 	values := [][2]string{
 		{"app_id", t.id},
 		{"app_source", source.Type},
@@ -112,6 +153,11 @@ func desktopAppVariables(t desktopAppTarget) (string, error) {
 		{"app_fingerprint", source.Fingerprint},
 		{"app_package", source.Package},
 		{"app_hosts", strings.Join(source.Hosts, " ")},
+		{"app_url_prefixes", strings.Join(t.urlPrefixes, " ")},
+		{"app_require_strong_hash", requireStrongHash},
+		{"app_strong_hash_algs", strings.Join(t.integrity.StrongHashAlgorithms, " ")},
+		{"app_allow_gcs_crc32c", allowGCSCRC32C},
+		{"app_gcs_crc32c_prefixes", strings.Join(t.integrity.GCSCRC32CAllowedPrefixes, " ")},
 		{"app_resolver", resolver},
 		{"app_resolver_kind", kind},
 		{"app_resolver_args", args},
@@ -421,7 +467,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 	case "status":
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		b, err := s.guestQuick(ctx, fmt.Sprintf(desktopAppSnapshot, target.id))
+		b, err := s.appGuest().Quick(ctx, fmt.Sprintf(desktopAppSnapshot, target.id))
 		var state desktopAppState
 		if err != nil || json.Unmarshal(b, &state) != nil || state.ID != target.id {
 			http.Error(w, "读取应用状态失败，请确认环境仍在运行", http.StatusBadGateway)
@@ -442,7 +488,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		// A session with a settings manager renders at the density its viewer
 		// names. One started by an earlier version keeps 96 DPI: its viewer
 		// sizes the display in CSS pixels.
-		b, err := s.guest(ctx, "systemctl is-active --quiet desktop-"+target.id+".service && cat "+run+`/password && `+cage.NativeInputProbe(`$HOME/.local/share/desktop-apps/`+target.id+`/input`)+` && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi`)
+		b, err := s.appGuest().Run(ctx, "systemctl is-active --quiet desktop-"+target.id+".service && cat "+run+`/password && `+cage.NativeInputProbe(`$HOME/.local/share/desktop-apps/`+target.id+`/input`)+` && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi`)
 		reply, ok := accountDesktopCredentials(b)
 		if err != nil || !ok {
 			http.Error(w, "应用尚未打开", 409)
@@ -464,7 +510,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		// The application's unit has the runtime directory and display record
 		// of a Desktop instance. It shares the environment's namespaces, so
 		// entering those of its main process changes nothing.
-		output, err := s.guestQuick(ctx, accountDesktopResizeScript(target.id, size.Width, size.Height, scale))
+		output, err := s.appGuest().Quick(ctx, accountDesktopResizeScript(target.id, size.Width, size.Height, scale))
 		if err != nil {
 			http.Error(w, "应用画面尺寸未能调整", 502)
 			return

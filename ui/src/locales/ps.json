@@ -3796,5 +3796,7 @@
   "打开 SSH 密钥目录": "د SSH کیلي پوښۍ خلاصول",
   "同步 Host SSH Bridge": "د Host SSH Bridge همغږي کول",
   "读取 Host SSH Bridge 状态": "د Host SSH Bridge حالت لوستل",
-  "更新 Host SSH Bridge 配置": "د Host SSH Bridge تنظیمات تازه کول"
+  "更新 Host SSH Bridge 配置": "د Host SSH Bridge تنظیمات تازه کول",
+  "在浏览器中打开": "په براوزر کې خلاصول",
+  "在浏览器中打开 {0}": "په براوزر کې {0} خلاصول"
 }
