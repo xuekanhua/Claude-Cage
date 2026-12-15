@@ -809,6 +809,7 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	v.Config.ProxyURL, v.Config.ProxyRevision = old.ProxyURL, old.ProxyRevision
 	// The guest identity lives outside settings and is loaded anew on each read.
 	v.Config.GuestProfile = old.GuestProfile
+	v.Preferences = normalizeDisplayPreferences(v.Preferences)
 	s.mu.Lock()
 	oldPrefs := s.preferences
 	resumeVersion := s.safety.pauseVersion

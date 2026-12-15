@@ -296,6 +296,7 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 		} else if os.IsNotExist(e) {
 			s.preferences.HostPluginsOff = hostCommandsPlugin
 		}
+		s.preferences = normalizeDisplayPreferences(s.preferences)
 		if !s.storageRecoveryStatus().Required {
 			if err = s.prepareEnvironment(); err != nil {
 				return err
@@ -589,7 +590,7 @@ func (s *Server) handler() http.Handler {
 		}
 		// The guest scrolls its page by the viewer's distance, outside the
 		// display stream.
-		jsonReply(w, map[string]any{"password": s.credentials.VNCPassword, "display_scale": s.credentials.DisplayScale, "dynamic_scale": s.credentials.DynamicScale, "pixel_wheel": true})
+		jsonReply(w, map[string]any{"password": s.credentials.VNCPassword, "display_scale": s.credentials.DisplayScale, "display_preset": resolveDisplayPreset(s.preferences), "dynamic_scale": s.credentials.DynamicScale, "pixel_wheel": true})
 	})
 	mux.HandleFunc("GET /api/vnc", s.vnc)
 	mux.HandleFunc("GET /api/desktop-instances", s.desktopCatalog)
@@ -947,6 +948,12 @@ func (s *Server) hostInterfaces(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"interfaces": list})
 }
 
+func (s *Server) displayPreset() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return resolveDisplayPreset(s.preferences)
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	c, err := loadConfig(s.configPath)
 	if err != nil {
@@ -966,12 +973,16 @@ func (s *Server) proposed(w http.ResponseWriter, r *http.Request) (savedProfile,
 func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (savedProfile, bool, bool) {
 	var input struct {
 		Settings
-		SaveStaticDraft bool `json:"save_static_draft"`
+		RawDisplayPreset   *string `json:"display_preset"`
+		RawBalancedDisplay *bool   `json:"balanced_display"`
+		SaveStaticDraft    bool    `json:"save_static_draft"`
 	}
 	// Older clients omit preferences introduced after their release.
 	s.mu.Lock()
+	prevPrefs := normalizeDisplayPreferences(s.preferences)
 	input.MobileRelay = s.preferences.MobileRelay
-	input.BalancedDisplay = s.preferences.BalancedDisplay
+	input.BalancedDisplay = prevPrefs.BalancedDisplay
+	input.DisplayPreset = prevPrefs.DisplayPreset
 	input.ProjectFileCache = s.preferences.ProjectFileCache
 	input.ReuseClaudeLogin = s.preferences.ReuseClaudeLogin
 	input.TransferAllowUnclean = s.preferences.TransferAllowUnclean
@@ -991,6 +1002,28 @@ func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (sa
 	}
 	if !readJSON(w, r, &input) {
 		return savedProfile{}, false, false
+	}
+	if input.RawDisplayPreset != nil {
+		preset := strings.TrimSpace(*input.RawDisplayPreset)
+		if preset != "" {
+			input.Settings.DisplayPreset = preset
+		} else if input.RawBalancedDisplay != nil && *input.RawBalancedDisplay != prevPrefs.BalancedDisplay {
+			if *input.RawBalancedDisplay {
+				input.Settings.DisplayPreset = DisplayPresetBalanced
+			} else {
+				input.Settings.DisplayPreset = DisplayPresetSharp
+			}
+		} else {
+			input.Settings.DisplayPreset = prevPrefs.DisplayPreset
+		}
+	} else if input.RawBalancedDisplay != nil && *input.RawBalancedDisplay != prevPrefs.BalancedDisplay {
+		if *input.RawBalancedDisplay {
+			input.Settings.DisplayPreset = DisplayPresetBalanced
+		} else {
+			input.Settings.DisplayPreset = DisplayPresetSharp
+		}
+	} else {
+		input.Settings.DisplayPreset = prevPrefs.DisplayPreset
 	}
 	// The tools that act on this computer have their own route, open only to
 	// this computer's window; saving settings never changes them.

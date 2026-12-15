@@ -1,5 +1,5 @@
 {
-"share.unmounted": "El recurso compartido base se desmontó y la máquina virtual sigue en ejecución. Guarde el trabajo, detenga el entorno y vuelva a iniciarlo para montarlo de nuevo; las sesiones en curso se interrumpen. Esta vez no se reinicia solo.",
+  "share.unmounted": "El recurso compartido base se desmontó y la máquina virtual sigue en ejecución. Guarde el trabajo, detenga el entorno y vuelva a iniciarlo para montarlo de nuevo; las sesiones en curso se interrumpen. Esta vez no se reinicia solo.",
   "browser.ssh.forward": "Error al conectar con el navegador: el entorno responde, pero el componente del navegador no aceptó el reenvío; puede que aún se esté iniciando o que esté detenido. Espera a que el entorno termine de iniciarse y vuelve a conectar el navegador; si el error continúa, reinicia el entorno.",
   "browser.ssh.host_key": "Error al conectar con el navegador: no se pudo verificar la clave de host SSH del entorno. Vuelve a comprobar el entorno en la configuración; si el error continúa, exporta un paquete de diagnóstico.",
   "browser.ssh.auth": "Error al conectar con el navegador: el entorno rechazó la autenticación SSH. Vuelve a comprobar el entorno en la configuración o reinícialo; si el error continúa, exporta un paquete de diagnóstico.",
@@ -3750,5 +3750,10 @@
   "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}": "Ajustes guardados, pero el núcleo del proxy no pudo enlazarse a la tarjeta de salida elegida. El acceso externo permanece cerrado: {0}",
   "{0}（未启用）": "{0} (desactivada)",
   "{0}（无 IPv4）": "{0} (sin IPv4)",
-  "{0}（不存在）": "{0} (no existe)"
+  "{0}（不存在）": "{0} (no existe)",
+  "显示预设": "Preajuste de pantalla",
+  "极速（1x）": "Rápido (1x)",
+  "均衡（1.5x）": "Equilibrado (1.5x)",
+  "清晰（2x）": "Nítido (2x)",
+  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Límite aproximado de 3 M píxeles en Equilibrado y 5 M en Nítido; Rápido también activa codificación de baja latencia."
 }

@@ -353,10 +353,7 @@ func guestDisplayScale(profile string) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
-	if prefs.BalancedDisplay {
-		return "1.5", nil
-	}
-	return "2", nil
+	return displayPresetScale(resolveDisplayPreset(prefs)), nil
 }
 
 // Read the workbench preference at service startup so CLI and desktop launches
