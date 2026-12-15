@@ -9,6 +9,7 @@ import {
   followDisplaySize,
   hostDisplayScale,
   normalizeDisplayPreset,
+  remoteStreamWanted,
   vncEncodingForPreset,
   watchPixelRatio,
 } from "./remote-display.mjs";
@@ -530,4 +531,41 @@ test("followDisplaySize updates geometry immediately when display preset changes
   } finally {
     sizing.dispose();
   }
+});
+
+test("followDisplaySize reports budget_scaled only when pixel budget reduces density", async () => {
+  const fixture = displayFixture({ ratio: 2 });
+  fixture.container.getBoundingClientRect = () => ({ width: 2288, height: 1266 });
+  let preset = "balanced";
+  const requests = [];
+  const sizing = followDisplaySize({
+    ...fixture,
+    desktop: false,
+    density: 1.5,
+    preset: () => preset,
+    follow: true,
+    resize: async (size) => { requests.push(size); return { ok: true, scale: size.scale }; },
+  });
+  try {
+    await pause(200);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].budget_scaled, true);
+    assert.ok(requests[0].width * requests[0].height <= 3_000_000);
+
+    preset = "fast";
+    sizing.update();
+    await pause(200);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].budget_scaled, undefined);
+    assert.deepEqual(requests[1], { width: 2288, height: 1266, scale: 1 });
+  } finally {
+    sizing.dispose();
+  }
+});
+
+test("remoteStreamWanted disconnects immediately whenever view or window is hidden", () => {
+  assert.equal(remoteStreamWanted({ visible: true, windowVisible: true }), true);
+  assert.equal(remoteStreamWanted({ visible: false, windowVisible: true }), false);
+  assert.equal(remoteStreamWanted({ visible: true, windowVisible: false }), false);
+  assert.equal(remoteStreamWanted({ visible: false, windowVisible: false }), false);
 });

@@ -52,7 +52,7 @@ xdpyinfo -display "$DISPLAY" >/dev/null
 openbox --config-file /etc/workbench/desktop-openbox.xml &
 # Lower the refresh rate of unattended animation. Optional on older guests.
 if [ -x /usr/local/libexec/display-governor ]; then
-  /usr/local/libexec/display-governor &
+  DISPLAY_ACTIVITY_SOCKET="$XDG_RUNTIME_DIR/display-governor.sock" /usr/local/libexec/display-governor &
 fi
 mkfifo -m 0600 "$XDG_RUNTIME_DIR/unlock"
 gnome-keyring-daemon --unlock --components=secrets < "$XDG_RUNTIME_DIR/unlock" >/dev/null

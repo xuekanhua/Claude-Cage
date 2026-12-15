@@ -24,7 +24,7 @@ import { sendFiles, shellFilePaths } from "./file-transfer";
 import { installRemoteInput } from "./remote-input";
 import { desktopTextInput } from "./desktop-text-input.mjs";
 import { useWindowVisibility } from "./window-visibility";
-import { applyVNCEncoding, displayPresetForDensity, followDisplaySize, limitDisplayHandshake, normalizeDisplayPreset } from "./remote-display.mjs";
+import { applyVNCEncoding, displayPresetForDensity, followDisplaySize, limitDisplayHandshake, normalizeDisplayPreset, remoteStreamWanted } from "./remote-display.mjs";
 import { guestKeys } from "./guest-keys.mjs";
 import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
 import { PausedSession } from "./paused-session";
@@ -34,7 +34,7 @@ import { useTranslation, translate } from "./interface-language.mjs";
 const terminalAccountRequest = (path, options) => api("/cli" + path, options.body);
 
 export const RemoteView = forwardRef(function RemoteView(
-  { visible, retainWhileHidden = false, focused = true, keyboard, systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, zoom = 1, displayPreset },
+  { visible, focused = true, keyboard, systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, zoom = 1, displayPreset },
   ref,
 ) {
   const windowVisible = useWindowVisibility();
@@ -51,15 +51,7 @@ export const RemoteView = forwardRef(function RemoteView(
   const [connection, setConnection] = useState("connecting"),
     [attempt, setAttempt] = useState(0),
     [sizeError, setSizeError] = useState(false);
-  const [warm, setWarm] = useState(false);
-  const retain = retainWhileHidden && windowVisible && connection === "connected";
-  const streamWanted = screenVisible || (retain && warm);
-  useEffect(() => {
-    if (!retain) { setWarm(false); return; }
-    if (screenVisible) { setWarm(true); return; }
-    const timeout = setTimeout(() => setWarm(false), 2000);
-    return () => clearTimeout(timeout);
-  }, [retain, screenVisible]);
+  const streamWanted = remoteStreamWanted({ visible, windowVisible });
   useEffect(() => {
     if (!screenVisible || !focused) input.current?.deactivate();
     if (rfb.current) rfb.current.viewOnly = !screenVisible;

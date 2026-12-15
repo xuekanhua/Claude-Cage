@@ -3796,5 +3796,11 @@
   "打开 SSH 密钥目录": "Furista galka furayaasha SSH",
   "同步 Host SSH Bridge": "Isku-dubbaridka Host SSH Bridge",
   "读取 Host SSH Bridge 状态": "Akhrinta xaaladda Host SSH Bridge",
-  "更新 Host SSH Bridge 配置": "Cusboonaysiinta habaynta Host SSH Bridge"
+  "更新 Host SSH Bridge 配置": "Cusboonaysiinta habaynta Host SSH Bridge",
+  "当前画布分辨率": "Xallinta shaashadda hadda",
+  "画布像素总量": "Wadarta pixels ee shaashadda",
+  "像素预算缩放": "Miisaamidda miisaaniyadda pixel",
+  "已触发像素预算缩放": "Miisaamidda miisaaniyadda pixel waa shaqaynaysaa",
+  "未触发缩放": "Lama miisaamin",
+  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "Shaashadda xallinta sare si habsami leh ayaa loo miisaamay iyadoo la raacayo miisaaniyadda pixel si rogidda iyo falgalku u fududaadaan."
 }

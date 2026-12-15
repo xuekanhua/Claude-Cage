@@ -3796,5 +3796,11 @@
   "打开 SSH 密钥目录": "Ouverture du dossier des clés SSH",
   "同步 Host SSH Bridge": "Synchronisation de Host SSH Bridge",
   "读取 Host SSH Bridge 状态": "Lecture de l'état de Host SSH Bridge",
-  "更新 Host SSH Bridge 配置": "Mise à jour de Host SSH Bridge"
+  "更新 Host SSH Bridge 配置": "Mise à jour de Host SSH Bridge",
+  "当前画布分辨率": "Résolution du canevas actif",
+  "画布像素总量": "Nombre total de pixels du canevas",
+  "像素预算缩放": "Mise à l'échelle par budget de pixels",
+  "已触发像素预算缩放": "Mise à l'échelle par budget active",
+  "未触发缩放": "Non réduite",
+  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "Le canevas haute résolution est mis à l'échelle en douceur selon le budget de pixels afin de garder le défilement et les interactions fluides."
 }

@@ -129,3 +129,58 @@ test("background silence sleeps the device but preserves a one-sample notificati
   h.queue.render(left, new Float32Array(2880), 48000);
   assert.deepEqual([...left.keys()].filter(i => left[i] !== 0).map(i => [i, left[i]]), [[0, 1 / 32768], [1920, 1 / 32768]]);
 });
+
+test("muting closes the audio WebSocket immediately and unmuting reconnects cleanly", async t => {
+  const h = harness(t);
+  let closed = 0;
+  const BaseWS = h.player.deps.WebSocket;
+  h.player.deps.WebSocket = class extends BaseWS {
+    close() { closed++; super.close(); }
+  };
+  h.player.setActive(true);
+  await flush();
+  assert.equal(h.sockets.length, 1);
+  h.sockets[0].header();
+
+  // Mute closes WebSocket immediately, suspends audio context, and schedules no retries.
+  h.player.setActive(false);
+  assert.equal(closed, 1);
+  assert.equal(h.device, "suspended");
+  assert.equal(h.state, "idle");
+  assert.equal(h.timers.size, 0);
+
+  // Unmute opens a fresh WebSocket and resumes playback when PCM arrives.
+  h.player.setActive(true);
+  await flush();
+  assert.equal(h.sockets.length, 2);
+  h.sockets[1].header();
+  const tone = new ArrayBuffer(3840);
+  new Int16Array(tone)[0] = 42;
+  h.sockets[1].send(tone);
+  assert.equal(h.device, "running");
+  assert.equal(h.state, "playing");
+});
+
+test("unmuted silent stream sleeps without PCM packets and wakes immediately when audio starts", async t => {
+  const h = harness(t);
+  h.player.setActive(true);
+  await flush();
+  const [socket] = h.sockets;
+  socket.header();
+
+  // Guest event-gated parec sends no binary PCM while idle; player enters idle/sleeping after 1s.
+  assert.deepEqual([...h.timers.values()], [1000]);
+  const [idleFn] = h.timers.keys();
+  h.timers.delete(idleFn);
+  idleFn();
+  assert.equal(h.device, "suspended");
+  assert.equal(h.state, "idle");
+
+  // As soon as a guest app plays audio, the first PCM packet resumes playback without reconnecting.
+  const tone = new ArrayBuffer(3840);
+  new Int16Array(tone)[0] = 100;
+  socket.send(tone);
+  assert.equal(h.device, "running");
+  assert.equal(h.state, "playing");
+  assert.equal(h.sockets.length, 1);
+});

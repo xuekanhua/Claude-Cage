@@ -17,6 +17,7 @@ import time
 ACTIVE_RATE = 60
 PASSIVE_RATE = 30
 IDLE_RATE = 20
+HIDDEN_RATE = 1
 ACTIVE_HOLD = 3.0
 IDLE_AFTER = 180.0
 # Size owners name their modes mode-<w>x<h> and phone-<w>x<h> (legacy cage-*), and remove
@@ -25,7 +26,9 @@ PREFIX = 'fps'
 PROBE_KEYSYM = 0xffd5  # F24, injected by the input bridge to refresh a caret.
 
 
-def target_rate(idle):
+def target_rate(idle, visible=True):
+    if not visible:
+        return HIDDEN_RATE
     if idle < ACTIVE_HOLD:
         return ACTIVE_RATE
     if idle < IDLE_AFTER:
@@ -33,8 +36,10 @@ def target_rate(idle):
     return IDLE_RATE
 
 
-def next_change(idle):
+def next_change(idle, visible=True):
     """Seconds until the target rate changes without further input."""
+    if not visible:
+        return None
     if idle < ACTIVE_HOLD:
         return ACTIVE_HOLD - idle
     if idle < IDLE_AFTER:
@@ -105,7 +110,7 @@ class Activity:
     """
 
     def __init__(self, path=None):
-        self.listener, self.clients = None, []
+        self.listener, self.clients, self.buffers = None, [], {}
         if not path:
             return
         try:
@@ -128,8 +133,14 @@ class Activity:
     def files(self):
         return ([self.listener] if self.listener else []) + self.clients
 
-    def acted(self):
+    def poll(self):
+        """Return (acted, visibility_change) from connected control clients.
+
+        A bare newline (or any non-control message) reports viewer activity.
+        'hide' drops the display to HIDDEN_RATE; 'show' restores ACTIVE_RATE.
+        """
         acted = False
+        visibility = None
         while self.listener:
             try:
                 client = self.listener.accept()[0]
@@ -137,8 +148,11 @@ class Activity:
                 break
             client.setblocking(False)
             if len(self.clients) >= 4:
-                self.clients.pop(0).close()
+                dropped = self.clients.pop(0)
+                self.buffers.pop(dropped, None)
+                dropped.close()
             self.clients.append(client)
+            self.buffers[client] = b''
         for client in list(self.clients):
             try:
                 data = client.recv(4096)
@@ -147,11 +161,26 @@ class Activity:
             except OSError:
                 data = b''
             if data:
-                acted = True
+                buf = self.buffers.get(client, b'') + data
+                lines = buf.split(b'\n')
+                self.buffers[client] = lines[-1][-256:]
+                for raw in lines[:-1]:
+                    cmd = raw.strip().lower()
+                    if cmd == b'hide':
+                        visibility = False
+                    elif cmd == b'show':
+                        visibility = True
+                    else:
+                        acted = True
             else:
                 client.close()
                 self.clients.remove(client)
-        return acted
+                self.buffers.pop(client, None)
+        return acted, visibility
+
+    def acted(self):
+        acted, visibility = self.poll()
+        return acted or visibility is True
 
 
 class Governor:
@@ -277,17 +306,25 @@ class Governor:
         return acted, changed
 
     def run(self, clock=time.monotonic, wakeup_fd=None):
-        last_input, shown = clock(), None
+        last_input, shown, visible = clock(), None, True
         while not self.stopping:
             acted, changed = self.events()
-            acted = self.activity.acted() or acted
-            if acted:
+            socket_acted, visibility = self.activity.poll()
+            acted = socket_acted or acted
+            if visibility is False:
+                visible = False
+            elif visibility is True:
+                visible = True
                 last_input = clock()
-            rate = target_rate(clock() - last_input)
+            if acted:
+                visible = True
+                last_input = clock()
+            rate = target_rate(clock() - last_input, visible=visible)
             # Continuous input at the full rate needs no display request.
             if changed or rate != shown:
                 result = self.apply(rate)
                 if result == 'foreign':
+                    visible = True
                     last_input, rate = clock(), ACTIVE_RATE
                     result = self.apply(rate)
                 shown = rate if result == 'shown' else None
@@ -297,7 +334,7 @@ class Governor:
                 continue
             if self.conn.pending_events():
                 continue
-            wait = next_change(clock() - last_input) if shown is not None else 5
+            wait = next_change(clock() - last_input, visible=visible) if shown is not None else 5
             readers = [self.conn.fileno(), *self.activity.files()]
             if wakeup_fd is not None:
                 readers.append(wakeup_fd)

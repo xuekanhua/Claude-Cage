@@ -3796,5 +3796,11 @@
   "打开 SSH 密钥目录": "Abrir directorio de claves SSH",
   "同步 Host SSH Bridge": "Sincronizar Host SSH Bridge",
   "读取 Host SSH Bridge 状态": "Leer estado de Host SSH Bridge",
-  "更新 Host SSH Bridge 配置": "Actualizar configuración de Host SSH Bridge"
+  "更新 Host SSH Bridge 配置": "Actualizar configuración de Host SSH Bridge",
+  "当前画布分辨率": "Resolución del lienzo activo",
+  "画布像素总量": "Total de píxeles del lienzo",
+  "像素预算缩放": "Escalado por presupuesto de píxeles",
+  "已触发像素预算缩放": "Escalado por presupuesto activo",
+  "未触发缩放": "Sin escalado",
+  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "El lienzo de alta resolución se ha escalado suavemente según el presupuesto de píxeles para mantener fluidez al desplazarse e interactuar."
 }

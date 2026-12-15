@@ -21,6 +21,9 @@ import (
 
 // ResourceLimits keeps the existing host-share policy while replacing the fixed
 // 4 GiB / 2 CPU defaults. Zero hardware observations keep those legacy defaults.
+// On high-core Apple Silicon hosts (10+ cores) without an explicit host-share
+// override, the CPU ceiling is raised to ~75% of host cores (leaving at least 2
+// cores for macOS) so browser and desktop software rendering stays responsive.
 func ResourceLimits() (memoryGiB, cpus int) {
 	memoryGiB, cpus = host.MemGiB(), host.CPUs()
 	if memoryGiB <= 0 {
@@ -29,7 +32,9 @@ func ResourceLimits() (memoryGiB, cpus int) {
 	if cpus <= 0 {
 		cpus = 2
 	}
-	return host.Cap("memory", memoryGiB, io.Discard), vmCPULimit(runtime.GOOS, host.Cap("cpus", cpus, io.Discard))
+	_, hostShareOverride := os.LookupEnv("AGENT_VM_HOST_SHARE")
+	shareCPUs := host.Cap("cpus", cpus, io.Discard)
+	return host.Cap("memory", memoryGiB, io.Discard), vmMaxCPUs(runtime.GOOS, runtime.GOARCH, cpus, shareCPUs, hostShareOverride)
 }
 
 // WindowsMaxCPUs bounds every VM on a Windows host, manual allocations
@@ -39,11 +44,41 @@ func ResourceLimits() (memoryGiB, cpus int) {
 // QEMU aborts with "aio-win32.c: assertion failed: (count < 64)".
 const WindowsMaxCPUs = 16
 
+const (
+	highCoreAppleSiliconMinCPUs = 10
+	automaticAppleSiliconCPUCap = 16
+)
+
 func vmCPULimit(goos string, cpus int) int {
 	if goos == "windows" {
 		return min(cpus, WindowsMaxCPUs)
 	}
 	return cpus
+}
+
+func vmMaxCPUs(goos, goarch string, hostCPUs, shareCPUs int, hostShareOverride bool) int {
+	if !hostShareOverride && goos == "darwin" && goarch == "arm64" && hostCPUs >= highCoreAppleSiliconMinCPUs {
+		return max(shareCPUs, min(hostCPUs-2, (hostCPUs*3)/4))
+	}
+	return vmCPULimit(goos, shareCPUs)
+}
+
+func recommendedVMCPUs(goos, goarch string, hostCPUs, maxCPUs int, hostShareOverride bool) int {
+	if !hostShareOverride && goos == "darwin" && goarch == "arm64" && hostCPUs >= highCoreAppleSiliconMinCPUs {
+		return min(maxCPUs, automaticAppleSiliconCPUCap)
+	}
+	return maxCPUs
+}
+
+// AutomaticCPUs returns the recommended automatic vCPU allocation bounded by
+// maxCPUs. User-saved manual allocations bypass this function completely.
+func AutomaticCPUs(maxCPUs int) int {
+	cpus := host.CPUs()
+	if cpus <= 0 {
+		cpus = 2
+	}
+	_, hostShareOverride := os.LookupEnv("AGENT_VM_HOST_SHARE")
+	return recommendedVMCPUs(runtime.GOOS, runtime.GOARCH, cpus, maxCPUs, hostShareOverride)
 }
 
 const resourceProbe = `LC_ALL=C; export LC_ALL

@@ -1039,7 +1039,9 @@ const server = http.createServer(async (req, res) => {
         return { ...await newTab(url), url, kind: "web", title: "浏览器设置" };
       }
       if (req.url === "/visibility") {
+        if (input.visible === true) displayActivity.setVisible(true);
         await visibility.set(input.visible);
+        if (input.visible === false) displayActivity.setVisible(false);
         return { ok: true };
       }
       if (req.url === "/theme") {
