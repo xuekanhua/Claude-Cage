@@ -92,7 +92,8 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 			s.mu.Lock()
 			token := s.credentials.Token
 			s.mu.Unlock()
-			data := map[string]string{"url": "https://claude.ai"}
+			entryURL := claudeToolAdapter().OAuth().BrowserEntryURL
+			data := map[string]string{"url": entryURL}
 			if !s.op.TryLock() {
 				return errTerminalBusy
 			}
@@ -103,7 +104,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 					return err
 				}
 				if a.BrowserProfile {
-					if err = s.openAccountBrowserPage(ctx, a, "https://claude.ai"); err != nil {
+					if err = s.openAccountBrowserPage(ctx, a, entryURL); err != nil {
 						return err
 					}
 					s.requestCLIBrowser(hostCLIFocus{Desktop: a.DesktopInstanceID})
