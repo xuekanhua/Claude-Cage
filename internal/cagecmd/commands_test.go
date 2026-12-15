@@ -3,7 +3,7 @@ package cagecmd
 import "testing"
 
 func TestAccountNameCannotHideHostCommandOrExistingSelector(t *testing.T) {
-	for _, name := range []string{"start", "ClaUDe", "AuTo", "app-update", "hostagent", "1234567890ABCDEF12345678", "03", "１２", "-p", "./test", "a@b.com", "a b", "a\x1bb", "x-\u0301"} {
+	for _, name := range []string{"start", "ssh", "ClaUDe", "AuTo", "app-update", "hostagent", "1234567890ABCDEF12345678", "03", "１２", "-p", "./test", "a@b.com", "a b", "a\x1bb", "x-\u0301"} {
 		if ValidAccountName(name) {
 			t.Errorf("accepted unavailable account name %q", name)
 		}
