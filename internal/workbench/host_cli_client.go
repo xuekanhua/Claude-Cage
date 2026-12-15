@@ -515,9 +515,22 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 	if action == "login" {
 		fmt.Fprintln(errOut, "正在准备 Claude 账号授权…")
 	}
-	status, err = cliWaitAccess(ctx, c, config, canOpen, action != "run-by-name", errOut)
+	checkToolConflict := action == "run" && adapter.Identity().ID != tooladapter.ClaudeToolID
+	status, err = cliWaitAccess(ctx, c, config, canOpen, action != "run-by-name" && !checkToolConflict, errOut)
 	if err != nil {
 		return 1, err
+	}
+	if checkToolConflict {
+		code, err := cliExchange(ctx, c, hostCLIRequest{Action: "check-tool-conflict", Tool: adapter.Identity().CLICommand}, strings.NewReader(""), io.Discard, errOut, nil)
+		if err != nil || code != 0 {
+			return code, err
+		}
+		if !status.Ready {
+			status, err = cliWaitAccess(ctx, c, config, canOpen, true, errOut)
+			if err != nil {
+				return 1, err
+			}
+		}
 	}
 	if action == "run-by-name" && (!status.Ready || status.Job.Running && (status.Job.Kind == "start" || status.Job.Kind == "rebuild")) {
 		// Resolve before a cold start or a wait. Pin the same ID at admission so
@@ -572,19 +585,18 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		}
 		return 0, nil
 	}
-	if status.Running && status.NetworkOpen != nil && !*status.NetworkOpen && (action == "login" || !analysis.IsGlobal && !analysis.IsSubcommand) {
-		if status.NetworkPaused {
-			fmt.Fprintln(errOut, "Cage 已暂停联网，可在工作台恢复。")
-		} else {
-			fmt.Fprintln(errOut, "Cage 外网尚未放行，请在工作台查看联网检查。")
-		}
-	}
 	if adapter.CLIInvocation().EgressMode == tooladapter.EgressFailClosed && action == "run" && !analysis.IsInfoOnly {
 		if !status.Ready || status.NetworkOpen == nil || !*status.NetworkOpen || status.NetworkPaused {
 			if status.NetworkPaused {
 				return 1, errors.New("Cage 已暂停联网，请在工作台恢复后再试")
 			}
 			return 1, errors.New("Cage 出口网关尚未就绪，请在工作台检查代理与联网状态后再试")
+		}
+	} else if status.Running && status.NetworkOpen != nil && !*status.NetworkOpen && (action == "login" || !analysis.IsGlobal && !analysis.IsSubcommand) {
+		if status.NetworkPaused {
+			fmt.Fprintln(errOut, "Cage 已暂停联网，可在工作台恢复。")
+		} else {
+			fmt.Fprintln(errOut, "Cage 外网尚未放行，请在工作台查看联网检查。")
 		}
 	}
 	var dir string
@@ -607,6 +619,9 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 	}
 	if action == "login" {
 		return login()
+	}
+	if action == "run" && adapter.Identity().ID != tooladapter.ClaudeToolID && adapter.OAuth().FocusWorkbenchOnAuth && analysis.ChangesAuth && analysis.Command == "login" && tty {
+		_ = launchHostCLIDesktop(config, true)
 	}
 	code, err := cliExchange(ctx, c, request, stdin, out, errOut, out)
 	if errors.Is(err, errHostCLILogin) && tty && action == "run" && selector == "" {

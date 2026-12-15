@@ -21,6 +21,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -379,6 +380,31 @@ func StartGuestServices(ctx context.Context, configPath string, stdout, stderr i
 
 func RunMaintenanceScript(ctx context.Context, configPath, script string, stdout, stderr io.Writer) error {
 	return runInstallMaintenanceScript(ctx, configPath, script, maintenanceOptions{}, stdout, stderr)
+}
+
+func toolsUpdateHTTPSHosts() []string {
+	var hosts []string
+	for _, adapter := range tooladapter.DefaultRegistry().All() {
+		spec := adapter.CLIInstall()
+		if !spec.IncludeInToolsUpdate {
+			continue
+		}
+		for _, h := range spec.AllowedHTTPSHosts {
+			h = strings.ToLower(strings.TrimSpace(h))
+			if h != "" && !slices.Contains(hosts, h) {
+				hosts = append(hosts, h)
+			}
+		}
+	}
+	return hosts
+}
+
+// RunToolsUpdateScript updates all environment tools and Built-in Tool CLIs
+// through the maintenance proxy scoped to their declared HTTPS hosts.
+func RunToolsUpdateScript(ctx context.Context, configPath string, tls12Compat bool, stdout, stderr io.Writer) error {
+	return runInstallMaintenanceScript(ctx, configPath, cage.ToolsUpdateScriptFor(tls12Compat), maintenanceOptions{
+		installHTTPSHosts: toolsUpdateHTTPSHosts(),
+	}, stdout, stderr)
 }
 
 func runInstallMaintenanceScript(ctx context.Context, configPath, script string, opts maintenanceOptions, stdout, stderr io.Writer) error {

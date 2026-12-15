@@ -24,7 +24,7 @@ var (
 // DefaultRegistry returns the process-wide registry of Built-in Tool adapters.
 func DefaultRegistry() *Registry {
 	defaultRegistryOnce.Do(func() {
-		reg, err := NewRegistry(Claude())
+		reg, err := NewRegistry(Claude(), Codex(), Antigravity())
 		if err != nil {
 			panic(err)
 		}

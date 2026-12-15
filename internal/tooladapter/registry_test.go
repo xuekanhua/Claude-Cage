@@ -85,3 +85,26 @@ func TestRegistryResolvesByIDAndCLICommandAndRejectsConflicts(t *testing.T) {
 		t.Fatal("Register accepted empty CLI command")
 	}
 }
+
+func TestDefaultRegistryRegistersClaudeCodexAndAntigravity(t *testing.T) {
+	reg := tooladapter.DefaultRegistry()
+	cmds := reg.ReservedCLICommands()
+	if len(cmds) != 3 || cmds[0] != "claude" || cmds[1] != "codex" || cmds[2] != "agy" {
+		t.Fatalf("DefaultRegistry().ReservedCLICommands() = %q, want [claude codex agy]", cmds)
+	}
+	for _, tc := range []struct {
+		lookup string
+		wantID string
+		wantCLI string
+	}{
+		{"claude", "claude", "claude"},
+		{"codex", "codex", "codex"},
+		{"antigravity", "antigravity", "agy"},
+		{"agy", "antigravity", "agy"},
+	} {
+		a, ok := reg.Resolve(tc.lookup)
+		if !ok || a.Identity().ID != tc.wantID || a.Identity().CLICommand != tc.wantCLI {
+			t.Fatalf("DefaultRegistry().Resolve(%q) = %+v, %v; want id=%q cli=%q", tc.lookup, a, ok, tc.wantID, tc.wantCLI)
+		}
+	}
+}
