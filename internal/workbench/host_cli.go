@@ -8,15 +8,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 	"github.com/gorilla/websocket"
 )
 
@@ -28,6 +33,7 @@ func hostCLIProof(token string) string {
 }
 
 type hostCLIRequest struct {
+	Tool       string `json:",omitempty"`
 	Account    string
 	Name       string
 	Action     string
@@ -155,7 +161,7 @@ func (s *Server) hostCLI(w http.ResponseWriter, r *http.Request) {
 		err = s.hostCLIRun(r.Context(), c, input)
 	case "login":
 		err = s.hostCLILogin(r.Context(), c)
-	case "accounts", "account-status", "use-account", "rename-account", "resolve-name":
+	case "accounts", "account-status", "use-account", "rename-account", "resolve-name", "check-tool-conflict":
 		err = s.cliAccountCommand(r.Context(), c, input)
 	default:
 		err = errors.New("未知的 Cage 终端操作")
@@ -170,8 +176,12 @@ func (s *Server) hostCLI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, project, cwd string) (claudeSelection, error) {
-	value, resume := cliOption(args, "--resume", "-r")
-	_, cont := cliOption(args, "--continue", "-c")
+	return s.hostCLIHistoryAccountWithAnalysis(ctx, claudeToolAdapter().AnalyzeCLIArgs(args), project, cwd)
+}
+
+func (s *Server) hostCLIHistoryAccountWithAnalysis(ctx context.Context, analysis tooladapter.CLIArgAnalysis, project, cwd string) (claudeSelection, error) {
+	value, resume := analysis.ResumeValue, analysis.HasResume
+	cont := analysis.HasContinue
 	if !resume && !cont {
 		return s.cliDefaultAccount(ctx, project)
 	}
@@ -261,14 +271,34 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	defer s.op.Unlock()
 	s.mu.Lock()
 	ready, update := s.ready && !s.closing, s.guestUpdateRequired
+	networkOpen, networkPaused := s.networkOpenLocked(time.Now()), s.networkPaused
 	s.mu.Unlock()
 	if !ready || s.busy() {
 		return nil, errTerminalNotReady
 	}
+	adapter, err := s.resolveToolAdapter(in.Tool)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkToolAccountConflict(adapter); err != nil {
+		return nil, err
+	}
+	analysis := adapter.AnalyzeCLIArgs(in.Args)
+	if adapter.CLIInvocation().EgressMode == tooladapter.EgressFailClosed && !analysis.IsInfoOnly {
+		if networkPaused {
+			return nil, errors.New("Cage 已暂停联网，请在工作台恢复后再试")
+		}
+		if !networkOpen {
+			return nil, errors.New("Cage 出口网关尚未就绪，请在工作台检查代理与联网状态后再试")
+		}
+	}
+	multiAccount := adapter.Identity().SupportsMultiAccount
 	var account claudeSelection
-	var err error
 	explicit := in.Action == "run-by-name" || in.Account != ""
 	if explicit {
+		if !multiAccount {
+			return nil, fmt.Errorf("内置工具 %s 当前不支持指定多账号运行", adapter.Identity().DisplayName)
+		}
 		list, err := s.cliAccountRoster()
 		if err != nil {
 			return nil, err
@@ -291,7 +321,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			return nil, err
 		}
 	}
-	global := cliGlobal(in.Args)
+	global := analysis.IsGlobal
 	project, cwd, dir := "", "", ""
 	if !global {
 		if !filepath.IsAbs(in.Directory) {
@@ -308,12 +338,12 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		}
 		_, project = sharedRoot(runProjects{Groups: groups}, dir)
 	}
-	if !explicit && !cliInfo(in.Args) {
+	if multiAccount && !explicit && !analysis.IsInfoOnly {
 		owner := project
 		if owner == "" {
 			owner = dir
 		}
-		account, err = s.hostCLIHistoryAccount(ctx, in.Args, owner, cwd)
+		account, err = s.hostCLIHistoryAccountWithAnalysis(ctx, analysis, owner, cwd)
 		if err != nil {
 			if !global && errors.Is(err, errClaudeNeedsLogin) {
 				return nil, errHostCLILogin
@@ -321,16 +351,15 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			return nil, err
 		}
 	}
-	command, verb := cliWords(in.Args)
-	changeAuth := command == "auth" && (verb == "login" || verb == "logout")
+	changeAuth := analysis.ChangesAuth
 	use := &hostCLIUse{account: account.ID, changesAuth: changeAuth}
-	if !cliInfo(in.Args) {
+	if multiAccount && !analysis.IsInfoOnly {
 		use.profile = nativeCLIProfile(account)
 		if err := s.checkCLIAccountUse(account, changeAuth); err != nil {
 			return nil, err
 		}
 	}
-	if account.ID != "" || changeAuth {
+	if multiAccount && (account.ID != "" || changeAuth) {
 		if other, err := s.terminals.existingProfileLogin(account, changeAuth); err != nil || other != nil {
 			if err != nil {
 				return nil, err
@@ -344,7 +373,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 	if account.ID != "" && update {
 		return nil, errGuestUpdateRequired
 	}
-	if !global && !cliSubcommand(in.Args) && account.ID == "" && account.Subject == "" {
+	if multiAccount && !global && !analysis.IsSubcommand && account.ID == "" && account.Subject == "" {
 		reading, err := s.probeClaude(ctx, "default")
 		if err != nil {
 			return nil, err
@@ -352,6 +381,12 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		if !reading.LoggedIn {
 			return nil, errHostCLILogin
 		}
+	}
+	if err := s.ensureHostCLIToolInstalled(ctx, c, adapter); err != nil {
+		return nil, err
+	}
+	if !analysis.IsInfoOnly {
+		s.syncHostToolsConfigNow(ctx)
 	}
 	published := false
 	defer func() {
@@ -374,20 +409,26 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			return nil, err
 		}
 	}
-	args := in.Args
+	args := analysis.PassThroughArgs
 	if !global {
-		args, err = s.cliArguments(args, dir, use)
+		args, err = s.cliArgumentsForTool(adapter, args, dir, use)
 		if err != nil {
 			return nil, err
 		}
 	}
-	prefix, err := claudeProfileArgs("native", account)
-	if err != nil {
-		return nil, err
-	}
-	script := "exec " + shellescape.QuoteCommand(append(prefix, args...))
-	if in.TrueColor {
-		script = "COLORTERM=truecolor " + script
+	var script string
+	if multiAccount {
+		prefix, err := claudeProfileArgs("native", account)
+		if err != nil {
+			return nil, err
+		}
+		script = "exec " + shellescape.QuoteCommand(append(prefix, args...))
+		if in.TrueColor {
+			script = "COLORTERM=truecolor " + script
+		}
+	} else {
+		prefix := []string{adapter.Identity().GuestBinary}
+		script = buildGuestToolExec(adapter.CLIInvocation().GuestEnv, in.TrueColor, append(prefix, args...))
 	}
 	if cwd == "" {
 		script = "cd \"$HOME\" && " + script
@@ -427,7 +468,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		if !hostCLISize(cols, rows) {
 			cols, rows = 100, 30
 		}
-		p.session, err = s.terminals.startReplacing(terminalRequest{hostInput: true}, p.cmd, project, "claude", account,
+		p.session, err = s.terminals.startReplacing(terminalRequest{hostInput: true}, p.cmd, project, adapter.Identity().ID, account,
 			func() { s.releaseCLIProcess(use) }, func() (terminalPTY, error) { return startTerminal(p.cmd, cols, rows) })
 	} else {
 		p.cmd.Stdout = &hostCLIPipeOutput{conn: c}
@@ -448,11 +489,62 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		return nil, err
 	}
 	published = true
+	if !multiAccount && adapter.OAuth().FocusWorkbenchOnAuth && analysis.ChangesAuth && analysis.Command == "login" {
+		s.requestCLIBrowser(hostCLIFocus{})
+		_ = c.event(hostCLIEvent{Type: "notice", Message: fmt.Sprintf("请在 Cage 隔离浏览器中完成 %s 账号授权。", adapter.Identity().DisplayName)})
+	}
 	// A single-use account does not become the project's next automatic pick.
-	if !explicit && account.ID != "" {
+	if multiAccount && !explicit && account.ID != "" {
 		s.noteClaudeSelection(account.ID, project)
 	}
 	return p, nil
+}
+
+func buildGuestToolExec(guestEnv map[string]string, trueColor bool, argv []string) string {
+	var parts []string
+	parts = append(parts, `PATH="$HOME/.local/bin:$PATH"`)
+	if len(guestEnv) > 0 {
+		keys := make([]string, 0, len(guestEnv))
+		for k := range guestEnv {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			parts = append(parts, k+"="+shellescape.Quote(guestEnv[k]))
+		}
+	}
+	if trueColor {
+		parts = append(parts, "COLORTERM=truecolor")
+	}
+	parts = append(parts, "exec", shellescape.QuoteCommand(argv))
+	return strings.Join(parts, " ")
+}
+
+func (s *Server) ensureHostCLIToolInstalled(ctx context.Context, c *hostCLIConn, adapter tooladapter.ToolAdapter) error {
+	spec := adapter.CLIInstall()
+	if !spec.LazyInstallOnMissing {
+		return nil
+	}
+	id := adapter.Identity()
+	probe := fmt.Sprintf(`PATH="$HOME/.local/bin:$PATH" command -v %s >/dev/null 2>&1`, shellescape.Quote(id.GuestBinary))
+	if _, err := s.guest(ctx, probe); err == nil {
+		return nil
+	}
+	_ = c.event(hostCLIEvent{Type: "notice", Message: fmt.Sprintf("环境内尚未安装 %s CLI，正在按需自动安装…", id.DisplayName)})
+	var installErr error
+	if s.installToolCLI != nil {
+		installErr = s.installToolCLI(ctx, adapter, hostCLIOutput{c, 'e'})
+	} else {
+		script := cage.ToolInstallScriptFor(spec.ToolPackage, os.Getenv(cage.InstallTLS12Env) == "1")
+		installErr = runInstallMaintenanceScript(ctx, s.configPath, script, maintenanceOptions{
+			installHTTPSHosts: spec.AllowedHTTPSHosts,
+		}, nil, hostCLIOutput{c, 'e'})
+	}
+	if installErr != nil {
+		return fmt.Errorf("按需安装 %s CLI 失败：%w", id.DisplayName, installErr)
+	}
+	_ = c.event(hostCLIEvent{Type: "notice", Message: fmt.Sprintf("%s CLI 安装完成，正在启动…", id.DisplayName)})
+	return nil
 }
 
 func hostCLISize(cols, rows uint16) bool { return cols > 1 && cols < 600 && rows > 1 && rows < 400 }

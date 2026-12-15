@@ -17,6 +17,10 @@ func TestClaudeArgumentRouting(t *testing.T) {
 		{[]string{"claude", "update"}, false},
 		{[]string{"claude", "--", "login", ""}, false},
 		{[]string{"claude", "stop", "abc"}, false},
+		{[]string{"codex", "-p", "work", "--profile", "fast", "--add-dir", "../lib", "-C", "../other", "--", "--help"}, false},
+		{[]string{"codex", "--help"}, false},
+		{[]string{"agy", "-p", "summarize", "--profile", "dev", "--add-dir", "../lib", "-C", "../other", "--", "--version"}, false},
+		{[]string{"agy", "--help"}, false},
 		{[]string{"--debug", "hostagent", "--pidfile", "x"}, false},
 		{[]string{"stop", "--keep-proxy", "base-building"}, false},
 		{[]string{"agent", "call", "status"}, false},
@@ -62,5 +66,54 @@ func TestClaudeCloseOnDisconnectOption(t *testing.T) {
 	}
 	if !strings.Contains(help, closeOnDisconnectFlag) {
 		t.Fatal("overview does not document the option")
+	}
+}
+
+func TestBuiltInToolHostCLIDispatchPreservesAllArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		args           []string
+		named          bool
+		wantAction     string
+		wantTool       string
+		wantParams     []string
+		wantCloseDisc  bool
+	}{
+		{
+			name:       "codex passes -p --profile --add-dir -C and close-on-disconnect flag verbatim",
+			args:       []string{"codex", closeOnDisconnectFlag, "-p", "work", "--profile", "fast", "--add-dir", "../lib", "-C", "/tmp/repo", "--", "login"},
+			wantAction: "run",
+			wantTool:   "codex",
+			wantParams: []string{closeOnDisconnectFlag, "-p", "work", "--profile", "fast", "--add-dir", "../lib", "-C", "/tmp/repo", "--", "login"},
+		},
+		{
+			name:       "agy passes -p --profile --add-dir -C and close-on-disconnect flag verbatim",
+			args:       []string{"agy", closeOnDisconnectFlag, "-p", "prompt", "--profile", "dev", "--add-dir", "../lib", "-C", "/tmp/repo", "--", "login"},
+			wantAction: "run",
+			wantTool:   "agy",
+			wantParams: []string{closeOnDisconnectFlag, "-p", "prompt", "--profile", "dev", "--add-dir", "../lib", "-C", "/tmp/repo", "--", "login"},
+		},
+		{
+			name:          "claude preserves existing close-on-disconnect option",
+			args:          []string{"claude", closeOnDisconnectFlag, "-p", "hi"},
+			wantAction:    "run",
+			wantTool:      "",
+			wantParams:    []string{"-p", "hi"},
+			wantCloseDisc: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			action, params, opts, handled, err := hostCLIDispatch(tc.args, tc.named)
+			if err != nil || !handled {
+				t.Fatalf("hostCLIDispatch(%q) = handled=%v err=%v", tc.args, handled, err)
+			}
+			if action != tc.wantAction || opts.Tool != tc.wantTool || opts.CloseOnDisconnect != tc.wantCloseDisc || !slices.Equal(params, tc.wantParams) {
+				t.Fatalf("got action=%q opts=%+v params=%q; want action=%q tool=%q close=%v params=%q",
+					action, opts, params, tc.wantAction, tc.wantTool, tc.wantCloseDisc, tc.wantParams)
+			}
+		})
+	}
+	if !strings.Contains(help, "cage codex") || !strings.Contains(help, "cage agy") {
+		t.Fatal("overview does not document cage codex and cage agy")
 	}
 }

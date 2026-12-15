@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
-import { displayGeometry, displaySizeSync, followDisplaySize, hostDisplayScale, watchPixelRatio } from "./remote-display.mjs";
+import {
+  applyVNCEncoding,
+  displayGeometry,
+  displayPresetConfig,
+  displaySizeSync,
+  followDisplaySize,
+  hostDisplayScale,
+  normalizeDisplayPreset,
+  remoteStreamWanted,
+  vncEncodingForPreset,
+  watchPixelRatio,
+} from "./remote-display.mjs";
 
 test("normal size preserves logical pixels; zoom changes workspace, large displays retain aspect ratio", () => {
   assert.deepEqual(displayGeometry({ width: 1000, height: 700 }, { desktop: true }), { width: 2000, height: 1400 });
@@ -32,9 +43,11 @@ test("a guest that follows its viewer renders one pixel per screen pixel", () =>
   // Denser screens are rendered as today, and odd ratios are bounded.
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 3 }), { width: 2000, height: 1400, scale: 2 });
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 0.5 }), { width: 1000, height: 700, scale: 1 });
-  // The browser keeps its minimum logical size, and a huge window its density.
+  // The browser keeps its minimum logical size, and huge follow-mode windows respect pixel budgets.
   assert.deepEqual(displayGeometry({ width: 160, height: 240 }, { pixelRatio: 1.25 }), { width: 200, height: 300, scale: 1.25 });
-  assert.deepEqual(displayGeometry({ width: 5000, height: 3000 }, { desktop: true, pixelRatio: 2 }), { width: 8192, height: 4915, scale: 1.640625 });
+  assert.deepEqual(displayGeometry({ width: 5000, height: 300 }, { desktop: true, pixelRatio: 2 }), { width: 8192, height: 491, scale: 1.640625 });
+  const cappedHuge = displayGeometry({ width: 5000, height: 3000 }, { desktop: true, pixelRatio: 2 });
+  assert.ok(cappedHuge.width * cappedHuge.height <= 5_000_000, `sharp huge pane exceeded 5M budget: ${cappedHuge.width}x${cappedHuge.height}`);
   // Without a ratio the guest keeps its fixed density and receives none.
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: undefined }), { width: 2000, height: 1400 });
   // An invalid zoom still keeps the host scale compensation on Linux.
@@ -70,8 +83,8 @@ test("fractional CSS panes on 2x displays snap to even framebuffers within exact
   // Size-capped 2x displays (both the 8192px edge cap and the 12M automatic pixel budget)
   // keep exact floored dimensions without even-snapping.
   assert.deepEqual(
-    displayGeometry({ width: 5000, height: 3000 }, { desktop: true, pixelRatio: 2 }),
-    { width: 8192, height: 4915, scale: 1.640625 },
+    displayGeometry({ width: 5000, height: 300 }, { desktop: true, pixelRatio: 2 }),
+    { width: 8192, height: 491, scale: 1.640625 },
   );
   assert.deepEqual(
     displayGeometry({ width: 2500, height: 1500 }, { desktop: true, zoom: "auto" }),
@@ -408,4 +421,151 @@ test("Linux fractional DPI follows short and narrow browser panes without enlarg
     await pause(200);
     assert.deepEqual(requests.at(-1), {width: 171, height: 800, scale: 1.0625});
   } finally { sizing.dispose(); }
+});
+
+test("three display presets enforce 1x/1.5x/2x densities and 3M/5M pixel budgets smoothly without truncation", () => {
+  assert.equal(normalizeDisplayPreset("fast"), "fast");
+  assert.equal(normalizeDisplayPreset("balanced"), "balanced");
+  assert.equal(normalizeDisplayPreset("sharp"), "sharp");
+  assert.equal(normalizeDisplayPreset("", true), "balanced");
+  assert.equal(normalizeDisplayPreset("", false), "sharp");
+  assert.equal(displayPresetConfig("fast").density, 1);
+  assert.equal(displayPresetConfig("balanced").pixelBudget, 3_000_000);
+  assert.equal(displayPresetConfig("sharp").pixelBudget, 5_000_000);
+
+  // Within budget on a 1000x700 Retina pane, each preset uses its target density.
+  const medium = { width: 1000, height: 700 };
+  assert.deepEqual(displayGeometry(medium, { pixelRatio: 2, preset: "fast" }), { width: 1000, height: 700, scale: 1 });
+  assert.deepEqual(displayGeometry(medium, { pixelRatio: 2, preset: "balanced" }), { width: 1500, height: 1050, scale: 1.5 });
+  assert.deepEqual(displayGeometry(medium, { pixelRatio: 2, preset: "sharp" }), { width: 2000, height: 1400, scale: 2 });
+
+  // On a large 5K/4K Retina pane (where uncapped 1.5x previously hit 3432x1899 > 6.5M px),
+  // balanced stays <= 3M pixels and sharp stays <= 5M pixels while preserving aspect ratio & logical viewport.
+  const large = { width: 2288, height: 1266 };
+  const fastLarge = displayGeometry(large, { pixelRatio: 2, preset: "fast" });
+  const balancedLarge = displayGeometry(large, { pixelRatio: 2, preset: "balanced" });
+  const sharpLarge = displayGeometry(large, { pixelRatio: 2, preset: "sharp" });
+
+  assert.deepEqual(fastLarge, { width: 2288, height: 1266, scale: 1 });
+  assert.ok(balancedLarge.width * balancedLarge.height <= 3_000_000, `balanced pixels=${balancedLarge.width * balancedLarge.height}`);
+  assert.ok(balancedLarge.width * balancedLarge.height >= 2_900_000, `balanced underutilized budget=${balancedLarge.width * balancedLarge.height}`);
+  assert.ok(balancedLarge.scale < 1.5 && balancedLarge.scale >= 0.75);
+  assert.equal(Math.round(balancedLarge.scale * 64), balancedLarge.scale * 64, "balanced scale quantized to 1/64");
+  assert.ok(Math.abs(balancedLarge.width / balancedLarge.height - large.width / large.height) < 0.005);
+  assert.ok(Math.abs(balancedLarge.width / balancedLarge.scale - large.width) / large.width < 0.02);
+
+  assert.ok(sharpLarge.width * sharpLarge.height <= 5_000_000, `sharp pixels=${sharpLarge.width * sharpLarge.height}`);
+  assert.ok(sharpLarge.width * sharpLarge.height >= 4_900_000, `sharp underutilized budget=${sharpLarge.width * sharpLarge.height}`);
+  assert.ok(sharpLarge.scale < 2 && sharpLarge.scale >= 1);
+  assert.equal(Math.round(sharpLarge.scale * 64), sharpLarge.scale * 64, "sharp scale quantized to 1/64");
+  assert.ok(Math.abs(sharpLarge.width / sharpLarge.height - large.width / large.height) < 0.005);
+  assert.ok(Math.abs(sharpLarge.width / sharpLarge.scale - large.width) / large.width < 0.02);
+
+  // Monotonicity on ultra-wide panes: fast <= balanced <= 3M < sharp <= 5M.
+  const ultrawide = { width: 2560, height: 1440 };
+  const fastUW = displayGeometry(ultrawide, { desktop: true, pixelRatio: 2, preset: "fast" });
+  const balUW = displayGeometry(ultrawide, { desktop: true, pixelRatio: 2, preset: "balanced" });
+  const sharpUW = displayGeometry(ultrawide, { desktop: true, pixelRatio: 2, preset: "sharp" });
+  assert.ok(fastUW.width * fastUW.height <= 3_000_000);
+  assert.ok(balUW.width * balUW.height <= 3_000_000);
+  assert.ok(fastUW.width * fastUW.height <= balUW.width * balUW.height);
+  assert.ok(sharpUW.width * sharpUW.height <= 5_000_000);
+  assert.ok(balUW.width * balUW.height < sharpUW.width * sharpUW.height);
+
+  // Dragging across the budget boundary scales smoothly with no oscillation or truncation.
+  let prevScale = Infinity;
+  for (let width = 1200; width <= 2400; width += 40) {
+    const height = Math.round(width * 0.625);
+    const geom = displayGeometry({ width, height }, { pixelRatio: 2, preset: "balanced" });
+    assert.ok(geom.width * geom.height <= 3_000_000, `step ${width}x${height} exceeded 3M`);
+    assert.ok(geom.scale <= prevScale, `scale jittered upward at ${width}x${height}: ${geom.scale} > ${prevScale}`);
+    assert.ok(Math.abs(geom.width / geom.height - width / height) < 0.005);
+    prevScale = geom.scale;
+  }
+});
+
+test("VNC encoding parameters couple to display preset (Q6/C1 for fast, Q8/C2 for balanced and sharp)", () => {
+  assert.deepEqual(vncEncodingForPreset("fast"), { qualityLevel: 6, compressionLevel: 1 });
+  assert.deepEqual(vncEncodingForPreset("balanced"), { qualityLevel: 8, compressionLevel: 2 });
+  assert.deepEqual(vncEncodingForPreset("sharp"), { qualityLevel: 8, compressionLevel: 2 });
+  assert.deepEqual(vncEncodingForPreset("unknown"), { qualityLevel: 8, compressionLevel: 2 });
+
+  const client = { qualityLevel: 8, compressionLevel: 2 };
+  applyVNCEncoding(client, "fast");
+  assert.deepEqual(client, { qualityLevel: 6, compressionLevel: 1 });
+  applyVNCEncoding(client, "balanced");
+  assert.deepEqual(client, { qualityLevel: 8, compressionLevel: 2 });
+  applyVNCEncoding(client, "sharp");
+  assert.deepEqual(client, { qualityLevel: 8, compressionLevel: 2 });
+});
+
+test("followDisplaySize updates geometry immediately when display preset changes", async () => {
+  const fixture = displayFixture({ ratio: 2 });
+  fixture.container.getBoundingClientRect = () => ({ width: 2000, height: 1200 });
+  let preset = "sharp";
+  const requests = [];
+  const sizing = followDisplaySize({
+    ...fixture,
+    desktop: true,
+    density: 2,
+    preset: () => preset,
+    follow: true,
+    resize: async (size) => { requests.push(size); return { ok: true, scale: size.scale }; },
+  });
+  try {
+    await pause(200);
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0].width * requests[0].height <= 5_000_000 && requests[0].width * requests[0].height > 4_800_000);
+
+    preset = "balanced";
+    sizing.update();
+    await pause(200);
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1].width * requests[1].height <= 3_000_000 && requests[1].width * requests[1].height > 2_800_000);
+
+    preset = "fast";
+    sizing.update();
+    await pause(200);
+    assert.equal(requests.length, 3);
+    assert.deepEqual(requests[2], { width: 2000, height: 1200, scale: 1 });
+  } finally {
+    sizing.dispose();
+  }
+});
+
+test("followDisplaySize reports budget_scaled only when pixel budget reduces density", async () => {
+  const fixture = displayFixture({ ratio: 2 });
+  fixture.container.getBoundingClientRect = () => ({ width: 2288, height: 1266 });
+  let preset = "balanced";
+  const requests = [];
+  const sizing = followDisplaySize({
+    ...fixture,
+    desktop: false,
+    density: 1.5,
+    preset: () => preset,
+    follow: true,
+    resize: async (size) => { requests.push(size); return { ok: true, scale: size.scale }; },
+  });
+  try {
+    await pause(200);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].budget_scaled, true);
+    assert.ok(requests[0].width * requests[0].height <= 3_000_000);
+
+    preset = "fast";
+    sizing.update();
+    await pause(200);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].budget_scaled, undefined);
+    assert.deepEqual(requests[1], { width: 2288, height: 1266, scale: 1 });
+  } finally {
+    sizing.dispose();
+  }
+});
+
+test("remoteStreamWanted disconnects immediately whenever view or window is hidden", () => {
+  assert.equal(remoteStreamWanted({ visible: true, windowVisible: true }), true);
+  assert.equal(remoteStreamWanted({ visible: false, windowVisible: true }), false);
+  assert.equal(remoteStreamWanted({ visible: true, windowVisible: false }), false);
+  assert.equal(remoteStreamWanted({ visible: false, windowVisible: false }), false);
 });

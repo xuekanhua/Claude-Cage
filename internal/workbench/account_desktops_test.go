@@ -283,6 +283,7 @@ func TestDesktopInstanceCredentialsReportDensity(t *testing.T) {
 		{"abcd12341", true, false, 1},
 		{"abcd12340 2\n", true, true, 2},
 		{"abcd12341 1.5\n", true, true, 1.5},
+		{"abcd12341 1\n", true, true, 1},
 		// A missing configured density falls back to the default one.
 		{"abcd12340 ", true, true, 2},
 		{"abcd1234", false, false, 0},

@@ -47,6 +47,18 @@ type desktopAppInstallPlan struct {
 
 func prepareDesktopAppInstall(t desktopAppTarget, review desktopAppReview) (desktopAppInstallPlan, error) {
 	var plan desktopAppInstallPlan
+	if t.builtin {
+		plan.httpsHosts = slices.Clone(t.app.Source.Hosts)
+		if t.app.Source.Type == hostbridge.SourceApt {
+			plan.allowedAPTAppID = t.id
+		}
+		script, err := desktopAppInstallScript(t)
+		if err != nil {
+			return plan, err
+		}
+		plan.script = script
+		return plan, nil
+	}
 	if review.appID == t.app.ID && review.appID != "" {
 		archive, digest, err := hostbridge.ArchivePlugin(t.dir, t.plugin)
 		if err == nil && slices.Contains(review.digests, digest) {

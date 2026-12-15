@@ -190,18 +190,59 @@ cage_install_claude_npm() (
   if [ -n "$backup" ]; then rm -rf "$backup"; backup=''; fi
 )
 
+cage_install_codex_npm() (
+  set -euo pipefail
+  local wanted="$1" current=''
+  npm install --registry=https://registry.npmjs.org --prefix "$HOME/.local" --global "@openai/codex@$wanted" </dev/null
+  current="$("$HOME/.local/bin/codex" --version | awk '{ for (i=1; i<=NF; i++) print $i }' | cage_tool_version)" || current=''
+  if [ "${current#v}" != "$wanted" ]; then
+    printf 'Codex CLI 安装验证失败（预期 %s，实际 %s）。请重新运行 cage update-tools。\n' "$wanted" "${current:-未能读取版本}" >&2
+    exit 1
+  fi
+)
+
+cage_install_agy() (
+  set -euo pipefail
+  local wanted="$1" url="$2" checksum="$3" cache="$4"
+  local archive="$cache/agy.tar.gz" is_tar=1 stage current=''
+  case "$url" in
+    *.tar.gz|*.tar.gz\?*) ;;
+    *) archive="$cache/agy"; is_tar=0 ;;
+  esac
+  cage_download_tool "$url" "$checksum" "$archive" sha512sum
+  if [ "${CAGE_SETUP_PROGRESS:-}" = 1 ]; then echo 'Installing Antigravity CLI...'; fi
+  mkdir -p "$HOME/.local/bin"
+  stage="$(mktemp "$HOME/.local/bin/.agy-new-XXXXXX")"
+  trap 'rm -f "$stage"' EXIT
+  if [ "$is_tar" = 1 ]; then
+    tar -xOzf "$archive" antigravity >"$stage" || return $?
+  else
+    cp "$archive" "$stage" || return $?
+  fi
+  chmod 0755 "$stage" || return $?
+  mv -f "$stage" "$HOME/.local/bin/agy"
+  current="$("$HOME/.local/bin/agy" --version | awk '{ for (i=1; i<=NF; i++) print $i }' | cage_tool_version)" || current=''
+  if [ "${current#v}" != "$wanted" ]; then
+    printf 'Antigravity CLI 安装验证失败（预期 %s，实际 %s）。请重新运行 cage update-tools。\n' "$wanted" "${current:-未能读取版本}" >&2
+    exit 1
+  fi
+)
+
 cage_install_tool() (
   set -euo pipefail
-  if [ "$1" = claude ]; then
-    mkdir -p -m 700 "$HOME/.cache/workbench/claude-install"
-    exec 8<"$HOME/.cache/workbench/claude-install"
-    flock 8
-    # Keep the lock in this supervisor. Neither npm nor its descendants may
-    # retain it after the synchronous install step finishes.
-    (exec 8<&-; cage_install_tool_package "$@")
-  else
-    cage_install_tool_package "$@"
-  fi
+  case "$1" in
+    claude|codex|agy)
+      mkdir -p -m 700 "$HOME/.cache/workbench/$1-install"
+      exec 8<"$HOME/.cache/workbench/$1-install"
+      flock 8
+      # Keep the lock in this supervisor. Neither npm nor its descendants may
+      # retain it after the synchronous install step finishes.
+      (exec 8<&-; cage_install_tool_package "$@")
+      ;;
+    *)
+      cage_install_tool_package "$@"
+      ;;
+  esac
 )
 
 cage_install_tool_package() {
@@ -242,6 +283,27 @@ cage_install_tool_package() {
       wanted="$(npm view --registry=https://registry.npmjs.org @anthropic-ai/claude-code@latest version --json </dev/null | jq -er 'select(type == "string") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))')"
       if command -v claude >/dev/null; then current="$(DISABLE_AUTOUPDATER=1 claude --version | cage_tool_version)" || current=''; fi
       ;;
+    codex)
+      export npm_config_fetch_retries=3 npm_config_fetch_timeout=120000
+      wanted="$(npm view --registry=https://registry.npmjs.org @openai/codex@latest version --json </dev/null | jq -er 'select(type == "string") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"))')"
+      if [ -x "$HOME/.local/bin/codex" ]; then
+        current="$("$HOME/.local/bin/codex" --version | awk '{ for (i=1; i<=NF; i++) print $i }' | cage_tool_version)" || current=''
+      elif command -v codex >/dev/null; then
+        current="$(codex --version | awk '{ for (i=1; i<=NF; i++) print $i }' | cage_tool_version)" || current=''
+      fi
+      ;;
+    agy)
+      local manifest
+      manifest="$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${arch}.json" </dev/null)"
+      wanted="$(printf '%s' "$manifest" | jq -er '.version | select(type == "string") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"))')"
+      url="$(printf '%s' "$manifest" | jq -er '.url | select(type == "string") | select(startswith("https://storage.googleapis.com/antigravity-public/antigravity-cli/")) | select((split("?")[0] | split("#")[0] | split("/") | any(. == ".." or (ascii_downcase | contains("%2e")))) | not)')"
+      checksum="$(printf '%s' "$manifest" | jq -er '.sha512 | select(type == "string") | ascii_downcase | select(test("^[0-9a-f]{128}$"))')"
+      if [ -x "$HOME/.local/bin/agy" ]; then
+        current="$("$HOME/.local/bin/agy" --version | awk '{ for (i=1; i<=NF; i++) print $i }' | cage_tool_version)" || current=''
+      elif command -v agy >/dev/null; then
+        current="$(agy --version | awk '{ for (i=1; i<=NF; i++) print $i }' | cage_tool_version)" || current=''
+      fi
+      ;;
     *) echo 'Unknown Cage tool.' >&2; exit 2 ;;
   esac
   if [ -n "$current" ] && dpkg --compare-versions "${current#v}" ge "$wanted"; then
@@ -261,6 +323,12 @@ cage_install_tool_package() {
     cage_install_claude_npm "$wanted"
     exit 0
   fi
+  if [ "$tool" = codex ]; then
+    export npm_config_fetch_retries=3 npm_config_fetch_timeout=120000
+    if [ "${CAGE_SETUP_PROGRESS:-}" = 1 ]; then echo "Installing Codex CLI..."; fi
+    cage_install_codex_npm "$wanted"
+    exit 0
+  fi
   local cache="$HOME/.cache/tool-downloads/$checksum"
   mkdir -p "$cache"
   # First setup and maintenance can both reach this helper in a Linux guest.
@@ -268,6 +336,10 @@ cage_install_tool_package() {
   flock -w 60 9
   if [ "$tool" = mise ]; then
     cage_install_mise "$wanted" "$arch" "$url" "$checksum" "$cache"
+    exit $?
+  fi
+  if [ "$tool" = agy ]; then
+    cage_install_agy "$wanted" "$url" "$checksum" "$cache"
     exit $?
   fi
   cage_download_tool "$url" "$checksum" "$cache/$artifact" sha256sum "$mirror"

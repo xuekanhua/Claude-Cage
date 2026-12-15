@@ -24,7 +24,7 @@ import { sendFiles, shellFilePaths } from "./file-transfer";
 import { installRemoteInput } from "./remote-input";
 import { desktopTextInput } from "./desktop-text-input.mjs";
 import { useWindowVisibility } from "./window-visibility";
-import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
+import { applyVNCEncoding, displayPresetForDensity, followDisplaySize, limitDisplayHandshake, normalizeDisplayPreset, remoteStreamWanted } from "./remote-display.mjs";
 import { guestKeys } from "./guest-keys.mjs";
 import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
 import { PausedSession } from "./paused-session";
@@ -34,7 +34,7 @@ import { useTranslation, translate } from "./interface-language.mjs";
 const terminalAccountRequest = (path, options) => api("/cli" + path, options.body);
 
 export const RemoteView = forwardRef(function RemoteView(
-  { visible, retainWhileHidden = false, focused = true, keyboard, systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, zoom = 1 },
+  { visible, focused = true, keyboard, systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, zoom = 1, displayPreset },
   ref,
 ) {
   const windowVisible = useWindowVisibility();
@@ -42,27 +42,25 @@ export const RemoteView = forwardRef(function RemoteView(
   const box = useRef(),
     rfb = useRef(),
     input = useRef(),
-    current = useRef({ visible, keyboard, onStatus, onFallback }),
+    current = useRef({ visible, keyboard, onStatus, onFallback, displayPreset }),
+    credentialsPreset = useRef(undefined),
     displayResize = useRef();
-  current.current = { visible: screenVisible && focused, keyboard, systemClipboard, tabId, onStatus, onFallback, zoom };
+  current.current = { visible: screenVisible && focused, keyboard, systemClipboard, tabId, onStatus, onFallback, zoom, displayPreset };
+  const resolvedPreset = () => normalizeDisplayPreset(current.current.displayPreset || credentialsPreset.current);
   const failures = useRef(0);
   const [connection, setConnection] = useState("connecting"),
     [attempt, setAttempt] = useState(0),
     [sizeError, setSizeError] = useState(false);
-  const [warm, setWarm] = useState(false);
-  const retain = retainWhileHidden && windowVisible && connection === "connected";
-  const streamWanted = screenVisible || (retain && warm);
-  useEffect(() => {
-    if (!retain) { setWarm(false); return; }
-    if (screenVisible) { setWarm(true); return; }
-    const timeout = setTimeout(() => setWarm(false), 2000);
-    return () => clearTimeout(timeout);
-  }, [retain, screenVisible]);
+  const streamWanted = remoteStreamWanted({ visible, windowVisible });
   useEffect(() => {
     if (!screenVisible || !focused) input.current?.deactivate();
     if (rfb.current) rfb.current.viewOnly = !screenVisible;
   }, [screenVisible, focused]);
   useEffect(() => { displayResize.current?.update(); }, [zoom]);
+  useEffect(() => {
+    if (rfb.current) applyVNCEncoding(rfb.current, normalizeDisplayPreset(displayPreset || credentialsPreset.current));
+    displayResize.current?.update();
+  }, [displayPreset]);
   useEffect(() => { input.current?.cancelCopy(); }, [copyScope]);
   useImperativeHandle(ref, () => ({
     focus: () => screenVisible && rfb.current?.focus(),
@@ -101,8 +99,9 @@ export const RemoteView = forwardRef(function RemoteView(
     const desktopPrefix = desktop ? "/claude-desktop" : "";
     const credentials = new AbortController();
     api(`${desktopPrefix}/vnc-credentials`, undefined, "GET", {}, { signal: credentials.signal })
-      .then(({ password, display_scale, dynamic_scale, pixel_wheel }) => {
+      .then(({ password, display_scale, display_preset, dynamic_scale, pixel_wheel }) => {
         if (disposed) return;
+        credentialsPreset.current = display_preset || displayPresetForDensity(display_scale);
         client = new RFB(
           container,
           runtimeSocketURL(`${desktopPrefix}/vnc`),
@@ -123,8 +122,7 @@ export const RemoteView = forwardRef(function RemoteView(
         client.scaleViewport = true;
         client.resizeSession = false;
         client.background = "var(--paper)";
-        client.qualityLevel = 8;
-        client.compressionLevel = 2;
+        applyVNCEncoding(client, resolvedPreset());
         client.addEventListener("firstframe", () => {
           if (disposed) return;
           failures.current = 0;
@@ -134,7 +132,7 @@ export const RemoteView = forwardRef(function RemoteView(
           if (disposed) return;
           setConnection("waiting");
           sizing = followDisplaySize({
-            client, container, desktop, density: display_scale, follow: dynamic_scale === true,
+            client, container, desktop, density: display_scale, preset: resolvedPreset, follow: dynamic_scale === true,
             zoom: () => current.current.zoom,
             resize: (size) => api(desktop ? "/claude-desktop/resize" : "/browser/resize", size),
             onError: () => setSizeError(true),

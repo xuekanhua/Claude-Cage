@@ -90,6 +90,12 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		s.sharedDesktopClipboard(w, r, id)
 		return
 	case "vnc":
+		release, err := s.acquireDesktopInstanceView(id)
+		if err != nil {
+			http.Error(w, "无法恢复 Desktop 画面，请重新连接", http.StatusBadGateway)
+			return
+		}
+		defer release()
 		s.streamDesktopSocket(w, r, run+"/vnc.sock")
 		return
 	case "vnc-credentials":
@@ -104,6 +110,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "此 Desktop 尚未启动", 409)
 			return
 		}
+		reply["display_preset"] = s.displayPreset()
 		w.Header().Set("Cache-Control", "no-store")
 		jsonReply(w, reply)
 		return
@@ -115,6 +122,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Desktop 画面尺寸未能调整", 502)
 			return
 		}
+		s.recordDisplayCanvas("desktop-"+id, size.Width, size.Height, size.Scale, size.BudgetScaled)
 		displayResizeReply(w, size, scale, output)
 		return
 	}
@@ -170,10 +178,7 @@ func accountDesktopCredentials(b []byte) (map[string]any, bool) {
 	}
 	dynamic, density := len(b) > 9, 1.0
 	if dynamic {
-		density = 2
-		if strings.TrimSpace(string(b[10:])) == "1.5" {
-			density = 1.5
-		}
+		density = parseGuestDisplayScale(string(b[10:]))
 	}
 	return map[string]any{"password": string(b[:8]), "native_input": b[8] == '1', "display_scale": density, "dynamic_scale": dynamic}, true
 }
@@ -193,6 +198,9 @@ case $display in ''|*[!0-9]*) exit 1 ;; esac
 }
 
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
+	if action == "start" || action == "stop" || action == "delete" || action == "browser" {
+		defer s.resetDesktopInstanceView(instance, action == "stop" || action == "delete")
+	}
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
 	}

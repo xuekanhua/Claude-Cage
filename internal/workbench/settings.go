@@ -22,11 +22,18 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
 
+const (
+	DisplayPresetFast     = "fast"
+	DisplayPresetBalanced = "balanced"
+	DisplayPresetSharp    = "sharp"
+)
+
 type Preferences struct {
-	ReuseClaudeLogin     bool `json:"reuse_claude_login"`
-	TransferAllowUnclean bool `json:"transfer_allow_unclean"`
-	BalancedDisplay      bool `json:"balanced_display"`
-	ProjectFileCache     bool `json:"project_file_cache"`
+	ReuseClaudeLogin     bool   `json:"reuse_claude_login"`
+	TransferAllowUnclean bool   `json:"transfer_allow_unclean"`
+	BalancedDisplay      bool   `json:"balanced_display"`
+	DisplayPreset        string `json:"display_preset,omitempty"`
+	ProjectFileCache     bool   `json:"project_file_cache"`
 	// HostTools lets Claude in the environment run commands on this computer.
 	HostTools bool `json:"host_tools,omitempty"`
 	// HostPluginsOff names the plugins the user turned off, separated by
@@ -227,7 +234,50 @@ func nonNil(list []string) []string {
 	return list
 }
 
+func validDisplayPreset(preset string) bool {
+	return preset == DisplayPresetFast || preset == DisplayPresetBalanced || preset == DisplayPresetSharp
+}
+
+func resolveDisplayPreset(p Preferences) string {
+	if validDisplayPreset(p.DisplayPreset) {
+		return p.DisplayPreset
+	}
+	if p.BalancedDisplay {
+		return DisplayPresetBalanced
+	}
+	return DisplayPresetSharp
+}
+
+func normalizeDisplayPreferences(p Preferences) Preferences {
+	p.DisplayPreset = resolveDisplayPreset(p)
+	p.BalancedDisplay = p.DisplayPreset == DisplayPresetBalanced
+	return p
+}
+
+func displayPresetScale(preset string) string {
+	switch preset {
+	case DisplayPresetFast:
+		return "1"
+	case DisplayPresetBalanced:
+		return "1.5"
+	default:
+		return "2"
+	}
+}
+
+func parseGuestDisplayScale(raw string) float64 {
+	switch strings.TrimSpace(raw) {
+	case "1":
+		return 1
+	case "1.5":
+		return 1.5
+	default:
+		return 2
+	}
+}
+
 func settingsView(c cage.Config, p Preferences) Settings {
+	p = normalizeDisplayPreferences(p)
 	if p.MobileRelay == mobilelink.OfficialRelay {
 		p.MobileRelay = ""
 	}
@@ -250,6 +300,11 @@ func proposedSettings(input Settings, old cage.Config, profile string) (cage.Con
 		return c, input.Preferences, errors.New("Debian 软件源只能选择官方源优先、指定国内镜像优先或固定官方源")
 	}
 	p := input.Preferences
+	p.DisplayPreset = strings.TrimSpace(p.DisplayPreset)
+	if p.DisplayPreset != "" && !validDisplayPreset(p.DisplayPreset) {
+		return c, p, errors.New("显示预设只能选择极速（fast）、均衡（balanced）或清晰（sharp）")
+	}
+	p = normalizeDisplayPreferences(p)
 	p.MobileRelay = strings.TrimSuffix(strings.TrimSpace(p.MobileRelay), "/")
 	if p.MobileRelay != "" && (!strings.HasPrefix(p.MobileRelay, "https://") || !mobilelink.ValidRelayOrigin(p.MobileRelay)) {
 		return c, p, errors.New("中继地址须为 HTTPS 地址，只包含主机和可选端口")

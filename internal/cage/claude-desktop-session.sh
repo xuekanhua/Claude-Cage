@@ -52,7 +52,7 @@ xdpyinfo -display "$DISPLAY" >/dev/null
 openbox --config-file /etc/workbench/desktop-openbox.xml &
 # Lower the refresh rate of unattended animation. Optional on older guests.
 if [ -x /usr/local/libexec/display-governor ]; then
-  /usr/local/libexec/display-governor &
+  DISPLAY_ACTIVITY_SOCKET="$XDG_RUNTIME_DIR/display-governor.sock" /usr/local/libexec/display-governor &
 fi
 mkfifo -m 0600 "$XDG_RUNTIME_DIR/unlock"
 gnome-keyring-daemon --unlock --components=secrets < "$XDG_RUNTIME_DIR/unlock" >/dev/null
@@ -70,8 +70,11 @@ keyring_unlocked || { echo '无法解锁已有密钥环，登录数据未修改�
 touch "$XDG_RUNTIME_DIR/keyring-ready"
 # Record the running application's density for clients that reconnect later.
 display_scale=2
-if [[ -r /etc/workbench/display-scale && $(< /etc/workbench/display-scale) == 1.5 ]]; then
-  display_scale=1.5
+if [[ -r /etc/workbench/display-scale ]]; then
+  case "$(< /etc/workbench/display-scale)" in
+    1) display_scale=1 ;;
+    1.5) display_scale=1.5 ;;
+  esac
 fi
 printf '%s\n' "$display_scale" > "$XDG_RUNTIME_DIR/display-scale"
 printf '%s\n' "$display_scale" > "$XDG_RUNTIME_DIR/base-display-scale"
@@ -81,7 +84,7 @@ if command -v xsettingsd >/dev/null; then
   # Settings that stay as they are when a viewer changes the density.
   # Cage owns the embedded app's window controls; keep its native buttons hidden.
   printf 'Gtk/DecorationLayout ":"\n' > "$XDG_RUNTIME_DIR/xsettings.fixed"
-  if [ "$display_scale" = 1.5 ]; then
+  if [ "$display_scale" = 1 ] || [ "$display_scale" = 1.5 ]; then
     # Favoring smoothness gives up the app's animations too: while one plays,
     # the app repaints its whole message area on every frame.
     printf 'Gtk/EnableAnimations 0\n' >> "$XDG_RUNTIME_DIR/xsettings.fixed"

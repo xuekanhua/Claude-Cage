@@ -19,6 +19,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/gorilla/websocket"
 	"golang.org/x/term"
@@ -377,6 +378,9 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 // HostCLIOptions are Cage's own settings for a host CLI invocation. They are
 // never forwarded to the guest program.
 type HostCLIOptions struct {
+	// Tool selects which Built-in Tool adapter handles a "run" invocation.
+	// Empty defaults to Claude ("claude").
+	Tool string
 	// CloseOnDisconnect ends an interactive `cage claude` session started by
 	// this invocation when the host terminal or client disconnects, instead of
 	// leaving it running for the workbench. Pipe and --print runs already end
@@ -391,7 +395,11 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 }
 
 func HostCLIWithOptions(ctx context.Context, config, action string, args []string, options HostCLIOptions, in, out, errOut *os.File) (int, error) {
-	if options.CloseOnDisconnect && action != "run" {
+	adapter, err := resolveHostCLIToolAdapter(options.Tool)
+	if err != nil {
+		return 2, err
+	}
+	if options.CloseOnDisconnect && (action != "run" || !adapter.CLIInvocation().AllowCloseOnDisconnect) {
 		return 2, errors.New("--cage-close-on-disconnect 只能用于 cage claude")
 	}
 	if action == "up" {
@@ -493,9 +501,10 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		}
 		return 0, nil
 	}
-	_, printMode := cliOption(args, "-p", "--print")
+	analysis := adapter.AnalyzeCLIArgs(args)
+	printMode := analysis.IsPrintMode
 	inputTTY := term.IsTerminal(int(in.Fd()))
-	tty := inputTTY && term.IsTerminal(int(out.Fd())) && !printMode && !cliInfo(args)
+	tty := inputTTY && term.IsTerminal(int(out.Fd())) && !printMode && !analysis.IsInfoOnly
 	var stdin io.Reader = in
 	if inputTTY && !tty {
 		// A native --print invocation ignores an interactive stdin. Giving the
@@ -506,9 +515,22 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 	if action == "login" {
 		fmt.Fprintln(errOut, "正在准备 Claude 账号授权…")
 	}
-	status, err = cliWaitAccess(ctx, c, config, canOpen, action != "run-by-name", errOut)
+	checkToolConflict := action == "run" && adapter.Identity().ID != tooladapter.ClaudeToolID
+	status, err = cliWaitAccess(ctx, c, config, canOpen, action != "run-by-name" && !checkToolConflict, errOut)
 	if err != nil {
 		return 1, err
+	}
+	if checkToolConflict {
+		code, err := cliExchange(ctx, c, hostCLIRequest{Action: "check-tool-conflict", Tool: adapter.Identity().CLICommand}, strings.NewReader(""), io.Discard, errOut, nil)
+		if err != nil || code != 0 {
+			return code, err
+		}
+		if !status.Ready {
+			status, err = cliWaitAccess(ctx, c, config, canOpen, true, errOut)
+			if err != nil {
+				return 1, err
+			}
+		}
 	}
 	if action == "run-by-name" && (!status.Ready || status.Job.Running && (status.Job.Kind == "start" || status.Job.Kind == "rebuild")) {
 		// Resolve before a cold start or a wait. Pin the same ID at admission so
@@ -563,7 +585,14 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		}
 		return 0, nil
 	}
-	if status.Running && status.NetworkOpen != nil && !*status.NetworkOpen && (action == "login" || !cliGlobal(args) && !cliSubcommand(args)) {
+	if adapter.CLIInvocation().EgressMode == tooladapter.EgressFailClosed && action == "run" && !analysis.IsInfoOnly {
+		if !status.Ready || status.NetworkOpen == nil || !*status.NetworkOpen || status.NetworkPaused {
+			if status.NetworkPaused {
+				return 1, errors.New("Cage 已暂停联网，请在工作台恢复后再试")
+			}
+			return 1, errors.New("Cage 出口网关尚未就绪，请在工作台检查代理与联网状态后再试")
+		}
+	} else if status.Running && status.NetworkOpen != nil && !*status.NetworkOpen && (action == "login" || !analysis.IsGlobal && !analysis.IsSubcommand) {
 		if status.NetworkPaused {
 			fmt.Fprintln(errOut, "Cage 已暂停联网，可在工作台恢复。")
 		} else {
@@ -571,13 +600,13 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 		}
 	}
 	var dir string
-	if (action == "run" || action == "run-by-name") && !cliGlobal(args) {
+	if (action == "run" || action == "run-by-name") && !analysis.IsGlobal {
 		dir, err = os.Getwd()
 		if err != nil {
 			return 1, err
 		}
 	}
-	request := hostCLIRequest{Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty, CloseOnDisconnect: tty && options.CloseOnDisconnect}
+	request := hostCLIRequest{Tool: options.Tool, Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty, CloseOnDisconnect: tty && options.CloseOnDisconnect}
 	if tty {
 		cols, rows, _ := term.GetSize(int(out.Fd()))
 		request.Cols, request.Rows = uint16(cols), uint16(rows)
@@ -590,6 +619,9 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 	}
 	if action == "login" {
 		return login()
+	}
+	if action == "run" && adapter.Identity().ID != tooladapter.ClaudeToolID && adapter.OAuth().FocusWorkbenchOnAuth && analysis.ChangesAuth && analysis.Command == "login" && tty {
+		_ = launchHostCLIDesktop(config, true)
 	}
 	code, err := cliExchange(ctx, c, request, stdin, out, errOut, out)
 	if errors.Is(err, errHostCLILogin) && tty && action == "run" && selector == "" {

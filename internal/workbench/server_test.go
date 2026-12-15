@@ -243,9 +243,10 @@ func TestDisplayPreferenceAppliesAtNextLaunch(t *testing.T) {
 	var active struct {
 		Scale   float64 `json:"display_scale"`
 		Dynamic bool    `json:"dynamic_scale"`
+		Preset  string  `json:"display_preset"`
 	}
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &active) != nil || active.Scale != 2 || active.Dynamic {
-		t.Fatal("reconnect lost the running display density")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &active) != nil || active.Scale != 2 || active.Dynamic || active.Preset != "balanced" {
+		t.Fatalf("reconnect lost the running display density or preset: %s", w.Body.String())
 	}
 	// A guest with a settings manager lets each viewer choose its density.
 	s.credentials.DynamicScale = true
@@ -266,6 +267,100 @@ func TestDisplayPreferenceAppliesAtNextLaunch(t *testing.T) {
 	next, ok := s.proposed(httptest.NewRecorder(), r)
 	if !ok || !next.Preferences.BalancedDisplay || next.Config != cfg {
 		t.Fatal("legacy settings save changed the display preference or network configuration")
+	}
+}
+
+func TestDisplayPresetSettingsAPIAndMigration(t *testing.T) {
+	s := testServer(t)
+	cfg, err := cage.Load(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy preferences with only balanced_display=true map smoothly to balanced
+	// without losing unrelated settings.
+	s.preferences = Preferences{
+		Keyboard:         "native",
+		Clock12Hour:      true,
+		BalancedDisplay:  true,
+		ProjectFileCache: true,
+	}
+	getResp := request(s, "GET", "/api/settings", "", "", true)
+	if getResp.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings status=%d", getResp.Code)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(getResp.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["display_preset"] != "balanced" || payload["balanced_display"] != true || payload["clock_12_hour"] != true || payload["keyboard"] != "native" {
+		t.Fatalf("legacy balanced_display migration failed: %+v", payload)
+	}
+
+	// Saving display_preset="fast" persists fast and keeps other settings intact.
+	payload["display_preset"] = "fast"
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest("POST", "/api/settings", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	next, ok := s.proposed(rec, req)
+	if !ok {
+		t.Fatalf("proposed fast preset rejected: %d %s", rec.Code, rec.Body.String())
+	}
+	if next.Preferences.DisplayPreset != "fast" || next.Preferences.BalancedDisplay || !next.Preferences.Clock12Hour || next.Preferences.Keyboard != "native" || next.Config != cfg {
+		t.Fatalf("unexpected fast preferences: %+v", next.Preferences)
+	}
+
+	// Invalid display_preset must be rejected with 400.
+	payload["display_preset"] = "ultra"
+	body, _ = json.Marshal(payload)
+	req = httptest.NewRequest("POST", "/api/settings", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	if _, ok := s.proposed(rec, req); ok || rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid preset, got ok=%t code=%d", ok, rec.Code)
+	}
+
+	// Legacy client omitting display_preset while not toggling balanced_display
+	// must preserve an active "fast" preset.
+	s.preferences = next.Preferences
+	getResp = request(s, "GET", "/api/settings", "", "", true)
+	payload = map[string]any{}
+	if err := json.Unmarshal(getResp.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	delete(payload, "display_preset")
+	payload["clock_12_hour"] = false
+	body, _ = json.Marshal(payload)
+	req = httptest.NewRequest("POST", "/api/settings", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	preserved, ok := s.proposed(rec, req)
+	if !ok || preserved.Preferences.DisplayPreset != "fast" || preserved.Preferences.Clock12Hour {
+		t.Fatalf("legacy save clobbered fast preset: ok=%t prefs=%+v", ok, preserved.Preferences)
+	}
+
+	// Legacy client omitting display_preset and explicitly toggling balanced_display
+	// switches preset accordingly.
+	payload["balanced_display"] = true
+	body, _ = json.Marshal(payload)
+	req = httptest.NewRequest("POST", "/api/settings", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	toggled, ok := s.proposed(rec, req)
+	if !ok || toggled.Preferences.DisplayPreset != "balanced" || !toggled.Preferences.BalancedDisplay {
+		t.Fatalf("legacy toggle failed: ok=%t prefs=%+v", ok, toggled.Preferences)
+	}
+
+	// Legacy client omitting both display_preset and balanced_display preserves current preset.
+	delete(payload, "balanced_display")
+	body, _ = json.Marshal(payload)
+	req = httptest.NewRequest("POST", "/api/settings", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	omitted, ok := s.proposed(rec, req)
+	if !ok || omitted.Preferences.DisplayPreset != "fast" {
+		t.Fatalf("omitting both fields lost current preset: ok=%t prefs=%+v", ok, omitted.Preferences)
 	}
 }
 

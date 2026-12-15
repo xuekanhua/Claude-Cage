@@ -10,6 +10,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 )
 
 // A process holds additional mounts until it exits, including a detached PTY.
@@ -159,170 +160,75 @@ func (s *Server) cliExtraDir(value, cwd string, use *hostCLIUse) (string, error)
 }
 
 func cliInfo(args []string) bool {
-	_, found := cliOption(args, "--help", "-h", "--version", "-v", "-V")
-	return found
+	return claudeToolAdapter().AnalyzeCLIArgs(args).IsInfoOnly
 }
 
 func cliGlobal(args []string) bool {
-	if cliInfo(args) {
-		return true
-	}
-	command, _ := cliWords(args)
-	return slices.Contains([]string{"auth", "agents", "attach", "logs", "stop", "kill", "rm", "daemon", "install", "update", "upgrade", "setup-token"}, command)
+	return claudeToolAdapter().AnalyzeCLIArgs(args).IsGlobal
 }
 
 func cliSubcommand(args []string) bool {
-	command, _ := cliWords(args)
-	return slices.Contains([]string{"agents", "attach", "auth", "auto-mode", "daemon", "doctor", "gateway", "import", "install", "logs", "mcp", "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill", "update", "upgrade", "ultrareview"}, command)
+	return claudeToolAdapter().AnalyzeCLIArgs(args).IsSubcommand
 }
 
 // Identify the command and its verb without treating a prompt or an option's
-// operand as an account mutation. The original argv still reaches Claude.
+// operand as an account mutation. The original argv still reaches the guest CLI.
 func cliWords(args []string) (string, string) {
-	operands := make([]bool, len(args))
-	end := walkCLIArgs(args, func(opt cliArg) {
-		if opt.valueAt >= 0 {
-			operands[opt.valueAt] = true
-		}
-	})
-	var first string
-	for i, token := range args[:end] {
-		if operands[i] || strings.HasPrefix(token, "-") {
-			continue
-		}
-		if first != "" {
-			return first, token
-		}
-		if token == "" {
-			break
-		}
-		first = token
-	}
-	return first, ""
-}
-
-// The executable still receives every token. This walk identifies just the
-// options for which the host must supply a service (a PTY, a mount or resume
-// ownership). An operand of another option must never grant a host directory.
-type cliArg struct {
-	key     string
-	valueAt int
-	inline  bool
-	value   string
-}
-
-func walkCLIArgs(args []string, visit func(cliArg)) int {
-	for i := 0; i < len(args); i++ {
-		token := args[i]
-		if token == "--" {
-			return i
-		}
-		if !strings.HasPrefix(token, "-") {
-			continue
-		}
-		key, value, inline := strings.Cut(token, "=")
-		n := cliArg{key: key, valueAt: -1, inline: inline, value: value}
-		if inline {
-			n.valueAt = i
-		}
-		switch key {
-		case "--add-dir", "--mcp-config", "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--tools", "--betas", "--file":
-			if inline {
-				visit(n)
-				continue
-			} else if i+1 == len(args) || strings.HasPrefix(args[i+1], "-") {
-				visit(n)
-			}
-			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-				n.inline = false
-				n.valueAt = i
-				n.value = args[i]
-				visit(n)
-			}
-			continue
-		case "--resume", "-r", "--from-pr", "--remote-control", "--teleport", "--worktree", "-w", "--debug", "-d", "--prompt-suggestions", "--cloud":
-			if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-				n.valueAt = i
-				n.value = args[i]
-			}
-		case "--model", "--name", "-n", "--permission-mode", "--permission-prompts", "--permission-prompt-tool", "--append-system-prompt", "--system-prompt", "--append-system-prompt-file", "--system-prompt-file", "--settings", "--setting-sources", "--session-id", "--agents", "--agent", "--input-format", "--output-format", "--json-schema", "--fallback-model", "--effort", "--max-turns", "--max-budget-usd", "--max-thinking-tokens", "--debug-file", "--plugin-dir", "--plugin-url", "--allowed-agents", "--sdk-url", "--plugin-manifest", "--task-budget", "--autocompact", "--environment", "--remote-control-session-name-prefix", "--system-prompt-snapshot":
-			if !inline && i+1 < len(args) {
-				i++
-				n.valueAt = i
-				n.value = args[i]
-			}
-		}
-		visit(n)
-	}
-	return len(args)
+	a := claudeToolAdapter().AnalyzeCLIArgs(args)
+	return a.Command, a.Verb
 }
 
 func cliOption(args []string, names ...string) (string, bool) {
-	var value string
-	var found bool
-	walkCLIArgs(args, func(opt cliArg) {
-		if slices.Contains(names, opt.key) {
-			found = true
-			value = opt.value
-		}
-	})
-	return value, found
+	return claudeToolAdapter().AnalyzeCLIArgs(args).Option(names...)
 }
 
 func (s *Server) cliArguments(args []string, dir string, use *hostCLIUse) ([]string, error) {
-	out := slices.Clone(args)
-	var err error
-	var files []cliArg
-	end := walkCLIArgs(args, func(opt cliArg) {
-		if err != nil || opt.valueAt < 0 {
-			return
+	return s.cliArgumentsForTool(claudeToolAdapter(), args, dir, use)
+}
+
+func (s *Server) cliArgumentsForTool(adapter tooladapter.ToolAdapter, args []string, dir string, use *hostCLIUse) ([]string, error) {
+	analysis := adapter.AnalyzeCLIArgs(args)
+	out := slices.Clone(analysis.PassThroughArgs)
+	for _, opt := range analysis.ExtraDirs {
+		if opt.ValueIndex < 0 {
+			continue
 		}
-		path := opt.value
-		switch opt.key {
-		case "--add-dir":
-			path, err = s.cliExtraDir(opt.value, dir, use)
-		case "--settings", "--mcp-config", "--plugin-dir", "--append-system-prompt-file", "--system-prompt-file":
-			files = append(files, opt)
-			return
-		default:
-			return
+		path, err := s.cliExtraDir(opt.Value, dir, use)
+		if err != nil {
+			return nil, err
 		}
-		if opt.inline {
-			out[opt.valueAt] = opt.key + "=" + path
+		if opt.Inline {
+			out[opt.ValueIndex] = opt.Flag + "=" + path
 		} else {
-			out[opt.valueAt] = path
+			out[opt.ValueIndex] = path
 		}
-	})
-	if err != nil {
-		return nil, err
 	}
 	// Resolve paths after all explicit grants, including --add-dir appearing
 	// later in argv. Inline JSON and guest-relative paths retain their meaning.
 	roots := append(slices.Clone(use.folders), use.extra...)
-	for _, option := range files {
-		if !filepath.IsAbs(option.value) {
+	for _, option := range analysis.HostPaths {
+		if option.ValueIndex < 0 || !filepath.IsAbs(option.Value) {
 			continue
 		}
-		resolved, err := paths.Resolve(option.value)
+		resolved, err := paths.Resolve(option.Value)
 		if err != nil {
 			continue
 		}
 		for _, root := range roots {
 			if cage.StorageContains(root, resolved) {
-				out[option.valueAt] = guestPath(resolved)
-				if option.inline {
-					out[option.valueAt] = option.key + "=" + out[option.valueAt]
+				out[option.ValueIndex] = guestPath(resolved)
+				if option.Inline {
+					out[option.ValueIndex] = option.Flag + "=" + out[option.ValueIndex]
 				}
 				break
 			}
 		}
 	}
-	if cliSubcommand(args) || cliGlobal(args) {
+	if analysis.IsSubcommand || analysis.IsGlobal || analysis.Bare {
 		return out, nil
 	}
-	if _, bare := cliOption(args, "--bare"); bare {
+	extraDirFlag := adapter.CLIInvocation().ExtraDirFlag
+	if extraDirFlag == "" {
 		return out, nil
 	}
 	var additional []string
@@ -332,10 +238,10 @@ func (s *Server) cliArguments(args []string, dir string, use *hostCLIUse) ([]str
 	}
 	for _, folder := range folders {
 		if !cage.StorageContains(folder, dir) {
-			additional = append(additional, "--add-dir="+guestPath(folder))
+			additional = append(additional, extraDirFlag+"="+guestPath(folder))
 		}
 	}
-	return slices.Insert(out, end, additional...), nil
+	return slices.Insert(out, analysis.StopIndex, additional...), nil
 }
 
 // The common guest MCP connection does not identify a particular PTY. A

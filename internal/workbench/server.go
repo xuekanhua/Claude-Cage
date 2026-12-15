@@ -17,6 +17,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"reflect"
@@ -57,8 +59,14 @@ type Server struct {
 	claudeDesktopHooks                               *claudeDesktopTestHooks
 	desktopViews                                     displayViewDemand
 	desktopDisplayUpdate                             func(bool) error
+	desktopInstanceViewsMu                           sync.Mutex
+	desktopInstanceViews                             map[string]*displayViewDemand
+	desktopInstanceDisplayUpdate                     func(string, bool) error
 	mobileDesktopGuestFiles                          func(context.Context, string, string, io.Reader, string) (map[string]any, error)
 	browserViews                                     displayViewDemand
+	displayCanvasesMu                                sync.Mutex
+	displayCanvases                                  map[string]displayCanvasStatus
+	activeDisplaySource                              string
 	desktopStatus                                    desktopStatusCache
 	agentNativeQueue                                 agentNativeQueue
 	clipboardSelections                              clipboardSelections
@@ -103,6 +111,7 @@ type Server struct {
 	jobs                                             jobManager
 	desktopAppOps                                    desktopAppOpManager
 	desktopAppOpRunner                               func(context.Context, desktopAppTarget, string) error
+	desktopAppGuest                                  Guest
 	desktopOnboardingUntil                           time.Time
 	desktopOnboardingReleased                        bool
 	ready                                            bool
@@ -125,11 +134,14 @@ type Server struct {
 	mobileConnectMu                                  sync.Mutex
 	audioClients                                     int
 	audioInputClients                                int
+	audioStartCommand                                func(context.Context, string) *exec.Cmd
 	projectShares                                    map[string]*projectShare
 	hostCLIUses                                      map[*hostCLIUse]bool
 	hostCLIBrowser                                   hostCLIFocus
+	installToolCLI                                   func(context.Context, tooladapter.ToolAdapter, io.Writer) error
 	hostTools                                        *hostTools
 	hostToolsRemoved                                 bool
+	sshBridge                                        hostSSHBridgeState
 	hostMarket                                       hostMarketCache
 	hostMarketStats                                  hostMarketStatsCache
 	hostGrants                                       *hostGrants
@@ -296,6 +308,7 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 		} else if os.IsNotExist(e) {
 			s.preferences.HostPluginsOff = hostCommandsPlugin
 		}
+		s.preferences = normalizeDisplayPreferences(s.preferences)
 		if !s.storageRecoveryStatus().Required {
 			if err = s.prepareEnvironment(); err != nil {
 				return err
@@ -558,6 +571,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/safety/close", s.pauseNetwork)
 	mux.HandleFunc("GET /api/safety/report", s.safetyExport)
 	mux.HandleFunc("GET /api/tailscale", s.tailnet)
+	mux.HandleFunc("GET /api/ssh-bridge", s.getSSHBridge)
+	mux.HandleFunc("POST /api/ssh-bridge", s.setSSHBridge)
+	mux.HandleFunc("POST /api/ssh-bridge/sync", s.syncSSHBridge)
+	mux.HandleFunc("POST /api/ssh-bridge/open-keys-dir", s.openSSHBridgeKeysDir)
 	mux.HandleFunc("POST /api/tailscale/{action}", s.tailnet)
 	mux.HandleFunc("GET /api/browser/tabs", s.browser)
 	mux.HandleFunc("GET /api/browser/events", s.browserEvents)
@@ -589,7 +606,7 @@ func (s *Server) handler() http.Handler {
 		}
 		// The guest scrolls its page by the viewer's distance, outside the
 		// display stream.
-		jsonReply(w, map[string]any{"password": s.credentials.VNCPassword, "display_scale": s.credentials.DisplayScale, "dynamic_scale": s.credentials.DynamicScale, "pixel_wheel": true})
+		jsonReply(w, map[string]any{"password": s.credentials.VNCPassword, "display_scale": s.credentials.DisplayScale, "display_preset": resolveDisplayPreset(s.preferences), "dynamic_scale": s.credentials.DynamicScale, "pixel_wheel": true})
 	})
 	mux.HandleFunc("GET /api/vnc", s.vnc)
 	mux.HandleFunc("GET /api/desktop-instances", s.desktopCatalog)
@@ -903,6 +920,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	view := map[string]any{
 		"account_desktops_supported": s.accountDesktopsSupported(),
+		"builtin_desktop_apps":       builtinDesktopAppsList(),
 		"desktop_catalog_revision":   s.desktopCatalogRevision.Load(),
 		"projects":                   projects, "project_groups": groups, "ready": s.ready, "vm_running": running,
 		"workspace": s.workspaceLocked(), "environment_directory": s.environmentDir(),
@@ -947,6 +965,12 @@ func (s *Server) hostInterfaces(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"interfaces": list})
 }
 
+func (s *Server) displayPreset() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return resolveDisplayPreset(s.preferences)
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	c, err := loadConfig(s.configPath)
 	if err != nil {
@@ -966,12 +990,16 @@ func (s *Server) proposed(w http.ResponseWriter, r *http.Request) (savedProfile,
 func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (savedProfile, bool, bool) {
 	var input struct {
 		Settings
-		SaveStaticDraft bool `json:"save_static_draft"`
+		RawDisplayPreset   *string `json:"display_preset"`
+		RawBalancedDisplay *bool   `json:"balanced_display"`
+		SaveStaticDraft    bool    `json:"save_static_draft"`
 	}
 	// Older clients omit preferences introduced after their release.
 	s.mu.Lock()
+	prevPrefs := normalizeDisplayPreferences(s.preferences)
 	input.MobileRelay = s.preferences.MobileRelay
-	input.BalancedDisplay = s.preferences.BalancedDisplay
+	input.BalancedDisplay = prevPrefs.BalancedDisplay
+	input.DisplayPreset = prevPrefs.DisplayPreset
 	input.ProjectFileCache = s.preferences.ProjectFileCache
 	input.ReuseClaudeLogin = s.preferences.ReuseClaudeLogin
 	input.TransferAllowUnclean = s.preferences.TransferAllowUnclean
@@ -991,6 +1019,28 @@ func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (sa
 	}
 	if !readJSON(w, r, &input) {
 		return savedProfile{}, false, false
+	}
+	if input.RawDisplayPreset != nil {
+		preset := strings.TrimSpace(*input.RawDisplayPreset)
+		if preset != "" {
+			input.Settings.DisplayPreset = preset
+		} else if input.RawBalancedDisplay != nil && *input.RawBalancedDisplay != prevPrefs.BalancedDisplay {
+			if *input.RawBalancedDisplay {
+				input.Settings.DisplayPreset = DisplayPresetBalanced
+			} else {
+				input.Settings.DisplayPreset = DisplayPresetSharp
+			}
+		} else {
+			input.Settings.DisplayPreset = prevPrefs.DisplayPreset
+		}
+	} else if input.RawBalancedDisplay != nil && *input.RawBalancedDisplay != prevPrefs.BalancedDisplay {
+		if *input.RawBalancedDisplay {
+			input.Settings.DisplayPreset = DisplayPresetBalanced
+		} else {
+			input.Settings.DisplayPreset = DisplayPresetSharp
+		}
+	} else {
+		input.Settings.DisplayPreset = prevPrefs.DisplayPreset
 	}
 	// The tools that act on this computer have their own route, open only to
 	// this computer's window; saving settings never changes them.

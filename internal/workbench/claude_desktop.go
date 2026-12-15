@@ -415,11 +415,8 @@ if test -f /run/desktop-session/xsettings.pid; then echo dynamic; fi`)
 	}
 	// With a settings manager the viewer chooses the density of its own screen.
 	scale, dynamic, _ := strings.Cut(scale, "\n")
-	density := 2.0
-	if scale == "1.5" {
-		density = 1.5
-	}
-	jsonReply(w, map[string]any{"password": password, "display_scale": density, "dynamic_scale": dynamic == "dynamic"})
+	density := parseGuestDisplayScale(scale)
+	jsonReply(w, map[string]any{"password": password, "display_scale": density, "display_preset": s.displayPreset(), "dynamic_scale": dynamic == "dynamic"})
 }
 
 // The zero value is a viewer that leaves the display's density alone.
@@ -429,9 +426,10 @@ func validDisplayDensity(scale float64) bool {
 
 // A viewer's request for its pane: pixels, and the density to render them at.
 type displaySize struct {
-	Width  int     `json:"width"`
-	Height int     `json:"height"`
-	Scale  float64 `json:"scale"`
+	Width        int     `json:"width"`
+	Height       int     `json:"height"`
+	Scale        float64 `json:"scale"`
+	BudgetScaled bool    `json:"budget_scaled,omitempty"`
 }
 
 // readDisplaySize validates the request and formats its density for the guest
@@ -475,6 +473,7 @@ func (s *Server) claudeDesktopResize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Claude Desktop 画面尺寸未能调整", 502)
 		return
 	}
+	s.recordDisplayCanvas("claude-desktop", input.Width, input.Height, input.Scale, input.BudgetScaled)
 	displayResizeReply(w, input, scale, output)
 }
 

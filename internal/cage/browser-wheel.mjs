@@ -88,17 +88,25 @@ export function createPointerProbe({
 // that from the display's own input. A distance never passes through there.
 export function createActivitySignal({ path, connect = () => createConnection(path), interval = 250, now = Date.now } = {}) {
   let socket, sent = -Infinity;
+  const write = (payload) => {
+    if (!path) return;
+    if (!socket) {
+      const opened = socket = connect();
+      const drop = () => { if (socket === opened) socket = undefined; opened.destroy(); };
+      opened.on("error", drop);
+      opened.on("close", drop);
+    }
+    socket.write(payload);
+  };
   return {
     acted() {
       if (!path || now() - sent < interval) return;
       sent = now();
-      if (!socket) {
-        const opened = socket = connect();
-        const drop = () => { if (socket === opened) socket = undefined; opened.destroy(); };
-        opened.on("error", drop);
-        opened.on("close", drop);
-      }
-      socket.write("\n");
+      write("\n");
+    },
+    setVisible(visible) {
+      if (typeof visible !== "boolean") return;
+      write(visible ? "show\n" : "hide\n");
     },
     close: () => socket?.destroy(),
   };

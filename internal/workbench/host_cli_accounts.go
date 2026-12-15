@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 )
 
 func (s *Server) cliPinnedAccount() (string, error) {
@@ -102,6 +105,68 @@ func (s *Server) cliAccountRoster() (claudeAccountList, error) {
 	return s.loadClaudeAccounts()
 }
 
+// rawSavedClaudeAccounts reads persisted account records before prepareCLIAccounts
+// silently reassigns names that now collide with reserved Built-in Tool commands.
+func (s *Server) rawSavedClaudeAccounts() ([]claudeAccount, error) {
+	s.claudeAccounts.mu.Lock()
+	defer s.claudeAccounts.mu.Unlock()
+	data, err := os.ReadFile(filepath.Join(s.profile, "claude-accounts.json"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var raw claudeAccountList
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, nil
+	}
+	return raw.Accounts, nil
+}
+
+func (s *Server) conflictingClaudeAccountForTool(cliCommand string) (*claudeAccount, error) {
+	key := cagecmd.AccountNameKey(cliCommand)
+	if key == "" {
+		return nil, nil
+	}
+	accounts, err := s.rawSavedClaudeAccounts()
+	if err != nil {
+		return nil, err
+	}
+	for i := range accounts {
+		a := accounts[i]
+		conflictName := ""
+		if a.Name != "" && cagecmd.AccountNameKey(a.Name) == key {
+			conflictName = a.Name
+		} else if a.LegacyReservedName != "" && cagecmd.AccountNameKey(a.LegacyReservedName) == key {
+			conflictName = a.LegacyReservedName
+		}
+		if conflictName != "" {
+			if a.Number == 0 {
+				a.Number = uint32(i + 1)
+			}
+			a.Name = conflictName
+			return &a, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Server) checkToolAccountConflict(adapter tooladapter.ToolAdapter) error {
+	id := adapter.Identity()
+	if id.ID == tooladapter.ClaudeToolID {
+		return nil
+	}
+	conflict, err := s.conflictingClaudeAccountForTool(id.CLICommand)
+	if err != nil || conflict == nil {
+		return err
+	}
+	return fmt.Errorf(
+		"命令 %q 已保留为内置工具 %s，但已有同名 Claude 账号 #%d（%s）。为避免静默误路由，请先运行 cage account rename #%d <新名称> 重命名该账号，或运行 cage account run #%d [参数] 访问该 Claude 账号。",
+		id.CLICommand, id.DisplayName, conflict.Number, conflict.Name, conflict.Number, conflict.Number,
+	)
+}
+
 func (s *Server) saveCLIAccount(ctx context.Context, id string, onlyIfUnpinned bool) error {
 	s.account.mu.Lock()
 	defer s.account.mu.Unlock()
@@ -118,6 +183,16 @@ func (s *Server) saveCLIAccount(ctx context.Context, id string, onlyIfUnpinned b
 }
 
 func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostCLIRequest) error {
+	if in.Action == "check-tool-conflict" {
+		adapter, err := s.resolveToolAdapter(in.Tool)
+		if err != nil {
+			return err
+		}
+		if err := s.checkToolAccountConflict(adapter); err != nil {
+			return err
+		}
+		return c.event(hostCLIEvent{Type: "exit"})
+	}
 	if in.Action == "rename-account" {
 		if err := s.renameHostCLIAccount(ctx, in.Account, in.Name); err != nil {
 			return err
@@ -194,6 +269,16 @@ func (s *Server) cliAccountCommand(ctx context.Context, c *hostCLIConn, in hostC
 		fmt.Fprintf(table, "#%d\t%s\t%s\t%s\t%s%s\n", a.Number, a.ID, a.Name, a.Email, state, mark)
 	}
 	table.Flush()
+	for _, adapter := range s.toolRegistry().All() {
+		id := adapter.Identity()
+		if id.ID == tooladapter.ClaudeToolID {
+			continue
+		}
+		if conflict, err := s.conflictingClaudeAccountForTool(id.CLICommand); err == nil && conflict != nil {
+			fmt.Fprintf(&b, "\n提示：账号 #%d 原名称 %q 与内置工具命令 %q 冲突，请运行 cage account rename #%d <新名称> 解除冲突。\n",
+				conflict.Number, conflict.Name, id.CLICommand, conflict.Number)
+		}
+	}
 	if _, err = (hostCLIOutput{c, 'o'}).Write([]byte(b.String())); err != nil {
 		return err
 	}

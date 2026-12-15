@@ -209,3 +209,188 @@ func TestDesktopFailedRestoreReleasesItsViewer(t *testing.T) {
 		t.Fatal("viewer leaked after failure")
 	}
 }
+
+func TestDesktopInstanceVisibilityAcquiresAndSuspendsPerInstance(t *testing.T) {
+	s := testServer(t)
+	type event struct {
+		id   string
+		show bool
+	}
+	events := make(chan event, 8)
+	s.desktopInstanceDisplayUpdate = func(id string, show bool) error {
+		events <- event{id: id, show: show}
+		return nil
+	}
+
+	relA1, err := s.acquireDesktopInstanceView("aaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-events; ev.id != "aaaaaaaaaaaaaaaaaaaaaaaa" || !ev.show {
+		t.Fatalf("expected instance A show, got %+v", ev)
+	}
+
+	relB, err := s.acquireDesktopInstanceView("bbbbbbbbbbbbbbbbbbbbbbbb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-events; ev.id != "bbbbbbbbbbbbbbbbbbbbbbbb" || !ev.show {
+		t.Fatalf("expected instance B show, got %+v", ev)
+	}
+
+	// Second viewer on A keeps A visible when first viewer releases.
+	relA2, err := s.acquireDesktopInstanceView("aaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relA1()
+	select {
+	case ev := <-events:
+		t.Fatalf("unexpected visibility change while second viewer active: %+v", ev)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Releasing last viewer on A suspends A quickly without touching B.
+	relA2()
+	select {
+	case ev := <-events:
+		if ev.id != "aaaaaaaaaaaaaaaaaaaaaaaa" || ev.show {
+			t.Fatalf("expected instance A hide, got %+v", ev)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("instance A was not suspended promptly after last viewer disconnected")
+	}
+
+	relB()
+	select {
+	case ev := <-events:
+		if ev.id != "bbbbbbbbbbbbbbbbbbbbbbbb" || ev.show {
+			t.Fatalf("expected instance B hide, got %+v", ev)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("instance B was not suspended promptly after last viewer disconnected")
+	}
+}
+
+func TestUpdateDesktopInstanceVisibilityReturnsGuestErrorsWithoutCachingKnown(t *testing.T) {
+	s := testServer(t)
+	markTestVMRunning(t, s)
+	id := "aaaaaaaaaaaaaaaaaaaaaaaa"
+
+	// With no reachable guest SSH endpoint, updateDesktopInstanceVisibility must
+	// propagate the guest error (matching updateDesktopVisibility) rather than
+	// swallowing it and caching known=true.
+	if err := s.updateDesktopInstanceVisibility(id, true); err == nil {
+		t.Fatal("updateDesktopInstanceVisibility swallowed guest error")
+	}
+	if _, err := s.acquireDesktopInstanceView(id); err == nil {
+		t.Fatal("acquireDesktopInstanceView succeeded despite failing guest visibility update")
+	}
+	demand := s.desktopInstanceView(id)
+	demand.op.Lock()
+	known := demand.known
+	demand.op.Unlock()
+	if known {
+		t.Fatal("failed guest visibility update cached known=true")
+	}
+}
+
+func TestDesktopInstanceViewsResetOnLifecycleTransitions(t *testing.T) {
+	s := testServer(t)
+	id := "aaaaaaaaaaaaaaaaaaaaaaaa"
+	var calls int
+	s.desktopInstanceDisplayUpdate = func(gotID string, show bool) error {
+		if gotID == id && show {
+			calls++
+		}
+		return nil
+	}
+	s.desktopAction = func(_ context.Context, _ string, _ claudeAccount, _ string) error {
+		return nil
+	}
+	s.desktopAppOpRunner = func(_ context.Context, _ desktopAppTarget, _ string) error {
+		return nil
+	}
+
+	// 1. Acquire viewer -> show #1.
+	rel1, err := s.acquireDesktopInstanceView(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 show call, got %d", calls)
+	}
+
+	// 2. Stopping an account desktop resets and removes its cached view entry.
+	if err := s.changeAccountDesktop(t.Context(), id, claudeAccount{ID: id}, "stop"); err != nil {
+		t.Fatal(err)
+	}
+	s.desktopInstanceViewsMu.Lock()
+	_, stillTracked := s.desktopInstanceViews[id]
+	s.desktopInstanceViewsMu.Unlock()
+	if stillTracked {
+		t.Fatal("stopped desktop instance leaked entry in desktopInstanceViews")
+	}
+
+	// Starting and acquiring again must issue a fresh show call (not suppressed by stale known=true).
+	if err := s.changeAccountDesktop(t.Context(), id, claudeAccount{ID: id}, "start"); err != nil {
+		t.Fatal(err)
+	}
+	rel2, err := s.acquireDesktopInstanceView(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected fresh show call after stop/start, got %d", calls)
+	}
+
+	// 3. Stopping a desktop app session removes its entry too.
+	appID := "bbbbbbbbbbbbbbbbbbbbbbbb"
+	s.desktopInstanceDisplayUpdate = func(gotID string, show bool) error {
+		if gotID == appID && show {
+			calls++
+		}
+		return nil
+	}
+	relApp, err := s.acquireDesktopInstanceView(appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runDesktopAppSession(t.Context(), desktopAppTarget{id: appID}, "stop"); err != nil {
+		t.Fatal(err)
+	}
+	s.desktopInstanceViewsMu.Lock()
+	_, appStillTracked := s.desktopInstanceViews[appID]
+	s.desktopInstanceViewsMu.Unlock()
+	if appStillTracked {
+		t.Fatal("stopped desktop app leaked entry in desktopInstanceViews")
+	}
+
+	// 4. VM restart reset clears all cached instance views so next acquire sends show.
+	relApp2, err := s.acquireDesktopInstanceView(appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeRestart := calls
+	s.resetAllDesktopInstanceViews()
+	s.desktopInstanceViewsMu.Lock()
+	remaining := len(s.desktopInstanceViews)
+	s.desktopInstanceViewsMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("resetAllDesktopInstanceViews left %d entries", remaining)
+	}
+	relApp3, err := s.acquireDesktopInstanceView(appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != beforeRestart+1 {
+		t.Fatalf("expected show call after VM restart reset, calls=%d before=%d", calls, beforeRestart)
+	}
+
+	// Clean up test leases.
+	rel1()
+	rel2()
+	relApp()
+	relApp2()
+	relApp3()
+}

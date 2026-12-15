@@ -58,22 +58,52 @@ resolve() {
   printf '%s' "$app_resolver" | base64 -d > "$temporary/resolve"
   local runner=(/bin/bash)
   [[ $app_resolver_kind == py ]] && runner=(/usr/bin/python3 -I)
-  mapfile -d '' -t arguments < <(python3 -I -c 'import json,sys
+  local arguments=() _arg
+  while IFS= read -r -d '' _arg; do
+    arguments+=("$_arg")
+  done < <(python3 -I -c 'import json,sys
 for value in json.loads(sys.argv[1]): sys.stdout.write(value + "\0")' "$app_resolver_args")
   (cd "$temporary" && timeout 90 env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 \
     http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
     "${runner[@]}" "$temporary/resolve" "$arch" ${arguments[@]+"${arguments[@]}"}) | head -c 65536 > "$temporary/release.json"
-  python3 -I - "$temporary/release.json" "$app_hosts" > "$temporary/release" <<'CHECK'
-import json, re, sys
+  python3 -I - "$temporary/release.json" "$app_hosts" "${app_url_prefixes:-}" "${app_require_strong_hash:-0}" "${app_strong_hash_algs:-}" "${app_allow_gcs_crc32c:-0}" "${app_gcs_crc32c_prefixes:-}" "$arch" "${app_gcs_crc32c_arches:-}" > "$temporary/release" <<'CHECK'
+import json, posixpath, re, sys
 from urllib.parse import urlsplit
+
+def matches_prefix(url, parts, prefixes, require_gcs=False):
+    cleaned = posixpath.normpath(parts.path)
+    if parts.path.endswith("/") and not cleaned.endswith("/"):
+        cleaned += "/"
+    for raw_prefix in prefixes:
+        p = urlsplit(raw_prefix)
+        if p.scheme != "https" or p.username or p.password or p.port not in (None, 443):
+            continue
+        if require_gcs and (p.hostname != "storage.googleapis.com" or not p.path.strip("/")):
+            continue
+        if p.hostname != parts.hostname:
+            continue
+        prefix_path = p.path if p.path.endswith("/") else p.path + "/"
+        if parts.path.startswith(prefix_path) and (cleaned + "/").startswith(prefix_path):
+            return True
+    return False
+
 try:
     release = json.load(open(sys.argv[1]))
 except ValueError:
     sys.exit("插件未能给出最新版本：返回内容不是 JSON")
 hosts = sys.argv[2].split()
+url_prefixes = sys.argv[3].split()
+require_strong = sys.argv[4] == "1"
+strong_algs = sys.argv[5].split()
+allow_gcs_crc32c = sys.argv[6] == "1"
+gcs_prefixes = sys.argv[7].split()
+arch = sys.argv[8].strip().lower()
+gcs_arches = [a.lower() for a in sys.argv[9].split()] or ["arm64"]
+
 if not isinstance(release, dict):
     sys.exit("插件未能给出最新版本")
-version, url, digest = release.get("version"), release.get("url"), release.get("sha256", "")
+version, url = release.get("version"), release.get("url")
+sha512, sha256 = release.get("sha512", ""), release.get("sha256", "")
 if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_~-]{0,63}", version):
     sys.exit("插件给出的版本号无效")
 if not isinstance(url, str) or len(url) > 2048 or any(c in url for c in " \t\r\n\\\"'"):
@@ -81,19 +111,43 @@ if not isinstance(url, str) or len(url) > 2048 or any(c in url for c in " \t\r\n
 parts = urlsplit(url)
 if parts.scheme != "https" or parts.username or parts.password or parts.port not in (None, 443) or parts.hostname not in hosts:
     sys.exit("下载地址不在插件声明的官方下载站点内")
-if not isinstance(digest, str) or digest and not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+for seg in parts.path.split("/"):
+    if seg == ".." or "%2e%2e" in seg.lower():
+        sys.exit("下载地址包含非法路径跳转")
+if url_prefixes and not matches_prefix(url, parts, url_prefixes, require_gcs=False):
+    sys.exit("下载地址不在官方允许的前缀路径内")
+if not isinstance(sha512, str) or (sha512 and not re.fullmatch(r"[0-9a-fA-F]{128}", sha512)):
+    sys.exit("插件给出的 SHA-512 校验值无效")
+if not isinstance(sha256, str) or (sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", sha256)):
     sys.exit("插件给出的校验值无效")
+
+verify_alg, digest = "none", ""
+if sha512:
+    if strong_algs and "sha512" not in strong_algs:
+        sys.exit("当前应用不允许使用 SHA-512 校验策略")
+    verify_alg, digest = "sha512", sha512.lower()
+elif sha256:
+    if strong_algs and "sha256" not in strong_algs:
+        sys.exit("当前应用不允许使用 SHA-256 校验策略")
+    verify_alg, digest = "sha256", sha256.lower()
+elif require_strong:
+    if allow_gcs_crc32c and arch in gcs_arches and parts.hostname == "storage.googleapis.com" and matches_prefix(url, parts, gcs_prefixes, require_gcs=True):
+        verify_alg, digest = "gcs-crc32c", ""
+    else:
+        sys.exit("安装策略要求强哈希校验（SHA-256/SHA-512），但未提供有效校验值，安装已停止。")
+
 print(version)
 print(url)
-print(digest.lower())
+print(verify_alg)
+print(digest)
 CHECK
-  { read -r release_version; read -r release_url; read -r release_digest || :; } < "$temporary/release"
+  { read -r release_version; read -r release_url; read -r release_verify_alg; read -r release_digest || :; } < "$temporary/release"
 }
 
 download() {
   local destination="$1"
   local cache_dir="$HOME/.cache/desktop-apps/$app_id"
-  local key part stale attempt status http attempts=3
+  local key part stale attempt status http attempts=3 alg="${release_verify_alg:-}"
   key=$(python3 -I -c 'import hashlib,sys;print(hashlib.sha256((sys.argv[1]+"\n"+sys.argv[2]).encode()).hexdigest()[:16])' "$release_version" "$release_url")
   mkdir -p -m 0700 "$cache_dir"
   for stale in "$cache_dir"/*; do
@@ -115,13 +169,127 @@ download() {
       status=$?
     fi
     if [[ $status == 0 ]]; then
-      if [[ -n $release_digest ]]; then
-        if ! printf '%s  %s\n' "$release_digest" "$part" | sha256sum -c --quiet -; then
-          rm -rf -- "$part" "$part.ranges"
-          echo '下载文件校验失败，安装已停止。' >&2
-          exit 1
-        fi
+      if [[ -z $alg && -n ${release_digest:-} ]]; then
+        alg=sha256
       fi
+      case "$alg" in
+        sha256|sha512)
+          if ! python3 -I - "$alg" "$release_digest" "$part" <<'VERIFY_SHA'
+import hashlib, sys
+alg, expected, path = sys.argv[1], sys.argv[2].lower(), sys.argv[3]
+h = hashlib.new(alg)
+with open(path, "rb") as fh:
+    while True:
+        chunk = fh.read(1024 * 1024)
+        if not chunk:
+            break
+        h.update(chunk)
+if h.hexdigest().lower() != expected:
+    sys.exit(1)
+VERIFY_SHA
+          then
+            rm -rf -- "$part" "$part.ranges"
+            echo '下载文件校验失败，安装已停止。' >&2
+            exit 1
+          fi
+          ;;
+        gcs-crc32c)
+          if [[ ${app_allow_gcs_crc32c:-0} != 1 || " ${app_gcs_crc32c_arches:-arm64} " != *" ${arch:-} "* ]]; then
+            rm -rf -- "$part" "$part.ranges"
+            echo '当前应用或处理器架构不允许 GCS crc32c 回退校验，安装已停止。' >&2
+            exit 1
+          fi
+          local gcs_headers
+          if declare -F cage_gcs_head >/dev/null 2>&1; then
+            gcs_headers="$(cage_gcs_head "$release_url")" || { rm -rf -- "$part" "$part.ranges"; echo '未能获取官方 GCS 校验头，安装已停止。' >&2; exit 1; }
+          else
+            gcs_headers="$(curl --proto '=https' --proto-redir '=https' --max-redirs 5 -fsSLI --connect-timeout 15 --max-time 30 "$release_url" </dev/null)" || { rm -rf -- "$part" "$part.ranges"; echo '未能获取官方 GCS 校验头，安装已停止。' >&2; exit 1; }
+          fi
+          if ! CAGE_GCS_HEADERS="$gcs_headers" python3 -I - "$release_url" "${app_gcs_crc32c_prefixes:-}" "$part" <<'VERIFY_CRC32C'
+import base64, os, posixpath, struct, sys
+from urllib.parse import urlsplit
+
+url, prefixes_raw, path = sys.argv[1], sys.argv[2], sys.argv[3]
+parts = urlsplit(url)
+cleaned = posixpath.normpath(parts.path)
+if parts.scheme != "https" or parts.hostname != "storage.googleapis.com":
+    sys.exit("下载地址不是官方 GCS 源")
+if any(seg == ".." or "%2e%2e" in seg.lower() for seg in parts.path.split("/")):
+    sys.exit("下载地址包含非法路径跳转")
+allowed = False
+for raw_prefix in prefixes_raw.split():
+    p = urlsplit(raw_prefix)
+    if p.scheme != "https" or p.hostname != "storage.googleapis.com" or not p.path.strip("/"):
+        continue
+    prefix_path = p.path if p.path.endswith("/") else p.path + "/"
+    if parts.path.startswith(prefix_path) and (cleaned + "/").startswith(prefix_path):
+        allowed = True
+        break
+if not allowed:
+    sys.exit("下载地址不在允许的 GCS 前缀路径内")
+
+raw_headers = os.environ.get("CAGE_GCS_HEADERS", "").replace("\r\n", "\n")
+blocks = [b for b in raw_headers.split("\n\n") if b.strip()]
+final_headers = []
+for block in blocks:
+    lines = block.splitlines()
+    if lines and lines[0].startswith("HTTP/"):
+        if lines[0].lower().endswith("connection established"):
+            continue
+        final_headers = lines[1:]
+expected_crc = ""
+for line in final_headers:
+    key, sep, value = line.partition(":")
+    if sep and key.strip().lower() == "x-goog-hash":
+        for item in value.split(","):
+            item = item.strip()
+            if item.startswith("crc32c="):
+                expected_crc = item[len("crc32c="):].strip()
+if not expected_crc:
+    sys.exit("未能从官方 GCS 响应头获取有效的 crc32c 校验值，安装已停止。")
+try:
+    expected_bytes = base64.b64decode(expected_crc, validate=True)
+except Exception:
+    sys.exit("官方 GCS crc32c 校验值格式无效，安装已停止。")
+if len(expected_bytes) != 4:
+    sys.exit("官方 GCS crc32c 校验值长度无效，安装已停止。")
+
+table = []
+for i in range(256):
+    c = i
+    for _ in range(8):
+        c = (c >> 1) ^ 0x82F63B78 if (c & 1) else (c >> 1)
+    table.append(c)
+crc = 0xFFFFFFFF
+with open(path, "rb") as fh:
+    while True:
+        chunk = fh.read(1024 * 1024)
+        if not chunk:
+            break
+        for b in chunk:
+            crc = table[(crc ^ b) & 0xFF] ^ (crc >> 8)
+actual_bytes = struct.pack(">I", crc ^ 0xFFFFFFFF)
+if actual_bytes != expected_bytes:
+    sys.exit("下载文件 GCS crc32c 校验失败，安装已停止。")
+VERIFY_CRC32C
+          then
+            rm -rf -- "$part" "$part.ranges"
+            exit 1
+          fi
+          ;;
+        ""|none)
+          if [[ ${app_require_strong_hash:-0} == 1 ]]; then
+            rm -rf -- "$part" "$part.ranges"
+            echo '安装策略要求强哈希校验，但未提供有效校验值，安装已停止。' >&2
+            exit 1
+          fi
+          ;;
+        *)
+          rm -rf -- "$part" "$part.ranges"
+          echo '不支持的校验算法，安装已停止。' >&2
+          exit 1
+          ;;
+      esac
       rm -rf -- "$part.ranges"
       mv -f "$part" "$destination"
       return 0

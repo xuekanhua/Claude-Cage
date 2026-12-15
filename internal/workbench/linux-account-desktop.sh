@@ -237,8 +237,11 @@ tigervncpasswd -f < "$XDG_RUNTIME_DIR/password" > "$XDG_RUNTIME_DIR/vnc-password
 # The viewer sets the density of the screen showing it through the settings
 # manager; until then the configured one applies. Record both for the viewer.
 display_scale=2
-if [[ -r /etc/workbench/display-scale && $(< /etc/workbench/display-scale) == 1.5 ]]; then
-  display_scale=1.5
+if [[ -r /etc/workbench/display-scale ]]; then
+  case "$(< /etc/workbench/display-scale)" in
+    1) display_scale=1 ;;
+    1.5) display_scale=1.5 ;;
+  esac
 fi
 printf '%s\n' "$display_scale" > "$XDG_RUNTIME_DIR/display-scale"
 printf '%s\n' "$display_scale" > "$XDG_RUNTIME_DIR/base-display-scale"
@@ -273,12 +276,12 @@ XML
 openbox --config-file "$XDG_RUNTIME_DIR/windows.xml" >/dev/null 2>&1 &
 # Pace this instance's display independently of the other Desktop sessions.
 if [ -x /usr/local/libexec/display-governor ]; then
-  /usr/local/libexec/display-governor &
+  DISPLAY_ACTIVITY_SOCKET="$XDG_RUNTIME_DIR/display-governor.sock" /usr/local/libexec/display-governor &
 fi
 # Settings that stay as they are when the density changes. Electron draws its
 # own GTK controls; Openbox decorations alone do not hide them.
 printf 'Gtk/DecorationLayout ":"\n' > "$XDG_RUNTIME_DIR/xsettings.fixed"
-if [ "$display_scale" = 1.5 ]; then
+if [ "$display_scale" = 1 ] || [ "$display_scale" = 1.5 ]; then
   printf 'Gtk/EnableAnimations 0\n' >> "$XDG_RUNTIME_DIR/xsettings.fixed"
 fi
 guest_theme=

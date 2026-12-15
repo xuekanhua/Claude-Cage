@@ -243,3 +243,17 @@ test("delivered scrolling is reported to the display, a few times a second", () 
   createActivitySignal({ connect }).acted();
   assert.equal(state.opened, 2);
 });
+
+test("visibility signals bypass scroll throttling and send hide/show commands", () => {
+  const chunks = [];
+  const connect = () => Object.assign(new EventEmitter(), {
+    write: (data) => chunks.push(data),
+    destroy() { this.destroyed = true; },
+  });
+  const signal = createActivitySignal({ path: "/run/a.sock", connect, interval: 250, now: () => 0 });
+  signal.acted();
+  signal.setVisible(false);
+  signal.setVisible(true);
+  assert.deepEqual(chunks, ["\n", "hide\n", "show\n"]);
+  signal.close();
+});
