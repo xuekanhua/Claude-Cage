@@ -131,3 +131,32 @@ func (r *Registry) ReservedCLICommands() []string {
 	}
 	return out
 }
+
+// ManagedMCPTargets returns all managed MCP targets declared across every
+// registered Built-in Tool adapter in registration order.
+func (r *Registry) ManagedMCPTargets() []ManagedMCPTarget {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []ManagedMCPTarget
+	for _, a := range r.order {
+		id := a.Identity().ID
+		spec := a.MCPSyncSpec()
+		for _, t := range spec.Targets {
+			var globs []string
+			if len(t.ProfileGlobs) > 0 {
+				globs = append([]string(nil), t.ProfileGlobs...)
+			}
+			out = append(out, ManagedMCPTarget{
+				ToolID:       id,
+				ServerName:   spec.ManagedServerName,
+				Name:         t.Name,
+				Format:       t.Format,
+				RelativePath: t.RelativePath,
+				ProfileGlobs: globs,
+				Transport:    t.Transport,
+				RootKey:      t.RootKey,
+			})
+		}
+	}
+	return out
+}

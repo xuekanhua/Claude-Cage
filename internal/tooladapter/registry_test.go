@@ -108,3 +108,35 @@ func TestDefaultRegistryRegistersClaudeCodexAndAntigravity(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultRegistryManagedMCPTargetsCoversAllBuiltInTools(t *testing.T) {
+	targets := tooladapter.DefaultRegistry().ManagedMCPTargets()
+	if len(targets) != 4 {
+		t.Fatalf("ManagedMCPTargets len = %d, want 4: %+v", len(targets), targets)
+	}
+	want := []struct {
+		toolID       string
+		serverName   string
+		name         string
+		format       tooladapter.MCPConfigFormat
+		relativePath string
+		transport    string
+		rootKey      string
+	}{
+		{"claude", "computer", "claude-code-cli", tooladapter.MCPFormatJSON, ".claude.json", "http", "mcpServers"},
+		{"claude", "computer", "claude-desktop", tooladapter.MCPFormatJSON, ".config/Claude/claude_desktop_config.json", "stdio-relay", "mcpServers"},
+		{"codex", "computer", "codex-cli", tooladapter.MCPFormatTOML, ".codex/config.toml", "http", "mcp_servers"},
+		{"antigravity", "computer", "antigravity-cli", tooladapter.MCPFormatJSON, ".gemini/antigravity/mcp_config.json", "http", "mcpServers"},
+	}
+	for i, w := range want {
+		got := targets[i]
+		if got.ToolID != w.toolID || got.ServerName != w.serverName || got.Name != w.name ||
+			got.Format != w.format || got.RelativePath != w.relativePath ||
+			got.Transport != w.transport || got.RootKey != w.rootKey {
+			t.Errorf("targets[%d] = %+v, want %+v", i, got, w)
+		}
+	}
+	if len(targets[0].ProfileGlobs) != 2 || len(targets[1].ProfileGlobs) != 1 {
+		t.Errorf("Claude profile globs not preserved: cli=%v desktop=%v", targets[0].ProfileGlobs, targets[1].ProfileGlobs)
+	}
+}
