@@ -42,7 +42,9 @@ Keep implementation details out of the map. Name only user paths, stable handles
 ## Features
 
 - [Account Gate & session unlock](./account-gate.md) covers unauthenticated gating, local account registration in the browser and via CLI, recovery key issuance, lock/unlock, and first-run setup transition.
-- [Workbench settings & display clarity](./settings-and-display.md) covers opening Settings, toggling display clarity (`优先流畅` / upcoming 3-tier presets), saving changes in the UI, dry-run vs persisted `settings.patch` via CLI, and cross-checking stored state.
+- [Workbench settings & display clarity](./settings-and-display.md) covers opening Settings, switching 3-tier display presets (`极速（1x）` / `均衡（1.5x）` / `清晰（2x）`), saving changes in the UI, dry-run `settings.patch` via CLI, cross-checking stored state, and inspecting Resources display telemetry.
+- [Host SSH Bridge](./host-ssh-bridge.md) covers `设置 → Host SSH Bridge`, toggling enable/disable in the UI, `cage ssh status|enable|disable|sync` CLI parity, and `/api/ssh-bridge` route registration.
+- [Built-in guest desktop apps & CLI tools](./builtin-tools.md) covers sidebar Built-in Guest Desktop Apps (Claude, Codex Desktop, Antigravity), `/api/status` `builtin_desktop_apps`, `cage help`, and `cage codex` / `cage agy` CLI fail-closed dispatch.
 - [Proxy & egress validation](./proxy-and-egress.md) covers inspecting empty proxy state, rejecting forbidden loopback proxy addresses, observing unapplied-route diagnostics, and navigating to `网络与代理` in the Workbench.
 - [Plugins & host tools](./plugins-and-host-tools.md) covers opening the Workbench `插件` view and inspecting built-in host tools and plugin state across UI and `cage agent` API routes.
 - [Agent CLI & diagnostics export](./agent-cli-and-diagnostics.md) covers `cage agent` capability discovery, live route inspection, health diagnostics (`doctor`), and redacted diagnostic bundle export.
