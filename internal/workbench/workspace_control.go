@@ -207,6 +207,7 @@ func (b *workspaceControlBridge) handleStatus(w http.ResponseWriter, r *http.Req
 		},
 		"preferences": map[string]any{
 			"balanced_display":        prefs.BalancedDisplay,
+			"display_preset":          resolveDisplayPreset(prefs),
 			"clock_12_hour":           prefs.Clock12Hour,
 			"auto_timezone":           prefs.AutoTimezone,
 			"auto_language":           prefs.AutoLanguage,
@@ -307,6 +308,7 @@ func (b *workspaceControlBridge) handleAppearance(w http.ResponseWriter, r *http
 func (b *workspaceControlBridge) handlePreferences(w http.ResponseWriter, r *http.Request) {
 	var patch struct {
 		BalancedDisplay       *bool   `json:"balanced_display"`
+		DisplayPreset         *string `json:"display_preset"`
 		Clock12Hour           *bool   `json:"clock_12_hour"`
 		AutoTimezone          *bool   `json:"auto_timezone"`
 		AutoLanguage          *bool   `json:"auto_language"`
@@ -317,6 +319,14 @@ func (b *workspaceControlBridge) handlePreferences(w http.ResponseWriter, r *htt
 	if err := decodeStrictJSON(r, &patch, 64<<10); err != nil {
 		http.Error(w, "invalid preferences update: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	if patch.DisplayPreset != nil {
+		preset := strings.TrimSpace(*patch.DisplayPreset)
+		if !validDisplayPreset(preset) {
+			http.Error(w, "display_preset must be fast, balanced, or sharp", http.StatusBadRequest)
+			return
+		}
+		*patch.DisplayPreset = preset
 	}
 	if patch.BrowserHomeURL != nil {
 		raw := strings.TrimSpace(*patch.BrowserHomeURL)
@@ -338,9 +348,17 @@ func (b *workspaceControlBridge) handlePreferences(w http.ResponseWriter, r *htt
 
 	s := b.owner
 	s.mu.Lock()
-	next := s.preferences
-	if patch.BalancedDisplay != nil {
-		next.BalancedDisplay = *patch.BalancedDisplay
+	next := normalizeDisplayPreferences(s.preferences)
+	if patch.DisplayPreset != nil {
+		next.DisplayPreset = *patch.DisplayPreset
+		next = normalizeDisplayPreferences(next)
+	} else if patch.BalancedDisplay != nil {
+		if *patch.BalancedDisplay {
+			next.DisplayPreset = DisplayPresetBalanced
+		} else {
+			next.DisplayPreset = DisplayPresetSharp
+		}
+		next = normalizeDisplayPreferences(next)
 	}
 	if patch.Clock12Hour != nil {
 		next.Clock12Hour = *patch.Clock12Hour
@@ -374,6 +392,7 @@ func (b *workspaceControlBridge) handlePreferences(w http.ResponseWriter, r *htt
 		"updated": true,
 		"preferences": map[string]any{
 			"balanced_display":        next.BalancedDisplay,
+			"display_preset":          next.DisplayPreset,
 			"clock_12_hour":           next.Clock12Hour,
 			"auto_timezone":           next.AutoTimezone,
 			"auto_language":           next.AutoLanguage,

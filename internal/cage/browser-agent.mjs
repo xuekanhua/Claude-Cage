@@ -25,7 +25,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 const config = JSON.parse(
   readFileSync("/etc/workbench/browser-control.json", "utf8"),
 );
-const displayScale = config.display_scale === 1.5 ? 1.5 : 2;
+const displayScale = config.display_scale === 1 ? 1 : config.display_scale === 1.5 ? 1.5 : 2;
 const themeFile = "/home/cage-browser/theme.json";
 let browserTheme = "";
 try {

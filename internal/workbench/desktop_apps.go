@@ -448,6 +448,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "应用尚未打开", 409)
 			return
 		}
+		reply["display_preset"] = s.displayPreset()
 		w.Header().Set("Cache-Control", "no-store")
 		jsonReply(w, reply)
 		return

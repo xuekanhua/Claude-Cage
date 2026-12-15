@@ -13,25 +13,78 @@ export function limitDisplayHandshake(client) {
   return clear;
 }
 
+export const DISPLAY_PRESETS = Object.freeze({
+  fast: Object.freeze({
+    id: "fast",
+    density: 1,
+    pixelBudget: 3_000_000,
+    encoding: Object.freeze({ qualityLevel: 6, compressionLevel: 1 }),
+  }),
+  balanced: Object.freeze({
+    id: "balanced",
+    density: 1.5,
+    pixelBudget: 3_000_000,
+    encoding: Object.freeze({ qualityLevel: 8, compressionLevel: 2 }),
+  }),
+  sharp: Object.freeze({
+    id: "sharp",
+    density: 2,
+    pixelBudget: 5_000_000,
+    encoding: Object.freeze({ qualityLevel: 8, compressionLevel: 2 }),
+  }),
+});
+
+export function normalizeDisplayPreset(preset, fallbackBalanced = false) {
+  if (preset === "fast" || preset === "balanced" || preset === "sharp") return preset;
+  return fallbackBalanced ? "balanced" : "sharp";
+}
+
+export function displayPresetForDensity(density) {
+  if (density === 1) return "fast";
+  if (density === 1.5) return "balanced";
+  return "sharp";
+}
+
+export function displayPresetConfig(preset) {
+  return DISPLAY_PRESETS[normalizeDisplayPreset(preset)];
+}
+
+export function vncEncodingForPreset(preset) {
+  return displayPresetConfig(preset).encoding;
+}
+
+export function applyVNCEncoding(client, preset) {
+  if (!client) return;
+  const { qualityLevel, compressionLevel } = vncEncodingForPreset(preset);
+  client.qualityLevel = qualityLevel;
+  client.compressionLevel = compressionLevel;
+}
+
 // The guest reports its running pixel density. Zoom changes its logical workspace size,
 // while noVNC fits the resulting framebuffer into the available CSS area.
 // A guest that follows its viewer is given pixelRatio, the density of the
-// screen showing it: it renders one pixel per screen pixel, and zoom changes
-// the density instead of the pixel count. The reduced-clarity setting (1.5)
-// caps the density at 1.5x so screens at 150% or lower stay 1:1 sharp.
-export function displayGeometry({ width, height }, { desktop = false, zoom = 1, density = 2, pixelRatio, hostScale = 1 } = {}) {
+// screen showing it: it renders up to the active preset's density and total
+// pixel budget, and zoom changes the density instead of the pixel count.
+export function displayGeometry({ width, height }, { desktop = false, zoom = 1, density = 2, preset, pixelRatio, hostScale = 1 } = {}) {
   if (width < (desktop ? 320 : 160) || height < 240) return null;
   const follow = pixelRatio > 0;
   const automatic = desktop && zoom === "auto" && !follow;
   const zoomFactor = (Number.isFinite(zoom) && zoom > 0 ? zoom : 1) * (follow ? hostScale : 1);
-  let scale = !follow && desktop && Number.isFinite(density) && density >= 1 && density <= 8
-    ? density : density === 1.5 ? 1.5 : 2;
+  const activePreset = preset ? displayPresetConfig(preset) : displayPresetConfig(displayPresetForDensity(density));
+  let scale = follow
+    ? activePreset.density
+    : desktop && Number.isFinite(density) && density >= 1 && density <= 8
+      ? density
+      : preset
+        ? activePreset.density
+        : density === 1 ? 1 : density === 1.5 ? 1.5 : 2;
   let ratio = scale / zoomFactor;
   if (follow) ratio = Math.max(1, Math.min(scale, pixelRatio));
-  // Native Windows uses guest DPI; Linux follows the host screen density.
-  // Only native automatic mode limits allocation to twelve million pixels.
+  // Native Windows uses guest DPI; Linux follows the host screen density under
+  // the preset's total pixel budget so large Retina panes stay smooth.
+  const pixelBudget = follow ? activePreset.pixelBudget : automatic ? 12_000_000 : 0;
   const limit = Math.min(1, 8192 / (width * ratio), 8192 / (height * ratio),
-    automatic ? Math.sqrt(12_000_000 / (width * height * ratio * ratio)) : 1);
+    pixelBudget > 0 ? Math.sqrt(pixelBudget / (width * height * ratio * ratio)) : 1);
   // A full-density 2× framebuffer fits an integer CSS canvas when its
   // dimensions are even. Preserve single-pixel steps at other densities and limits.
   const step = ratio === 2 && limit === 1 ? 2 : 1;
@@ -140,7 +193,7 @@ export function hostDisplayScale(view = window) {
 // three seconds, so two viewers never take turns. Returns update, retry and
 // dispose.
 export function followDisplaySize({
-  client, container, resize, desktop = false, zoom = () => 1, density, follow = false,
+  client, container, resize, desktop = false, zoom = () => 1, density, preset, follow = false,
   onError = () => {}, onSuccess = () => {}, view = window, verifyDelay = 1500,
 }) {
   let followScreen = follow, disposed = false, verifyTimer, reasserted = -Infinity;
@@ -153,8 +206,9 @@ export function followDisplaySize({
   };
   const update = () => {
     if (disposed) return;
+    const currentPreset = typeof preset === "function" ? preset() : preset;
     sizeSync.update(displayGeometry(container.getBoundingClientRect(), {
-      desktop, zoom: zoom(), density,
+      desktop, zoom: zoom(), density, preset: currentPreset,
       hostScale: followScreen ? hostDisplayScale(view) : 1,
       pixelRatio: followScreen ? view.devicePixelRatio : undefined,
     }));

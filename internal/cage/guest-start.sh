@@ -91,7 +91,8 @@ except (OSError, ValueError):
     d = {}
 if not isinstance(d.get('token'), str) or not d['token']:
     d['token'] = secrets.token_hex(32)
-scale = 1.5 if os.environ['CAGE_DISPLAY_SCALE'] == '1.5' else 2
+raw_scale = os.environ.get('CAGE_DISPLAY_SCALE', '2').strip()
+scale = 1 if raw_scale == '1' else 1.5 if raw_scale == '1.5' else 2
 d['display_scale'] = scale
 # With a settings manager each viewer chooses the density of its own screen.
 d['dynamic_scale'] = os.path.exists('/usr/bin/xsettingsd')

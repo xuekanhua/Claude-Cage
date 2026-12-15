@@ -232,6 +232,7 @@ func (s *Server) attach() error {
 	}
 	s.restoreProjectShares()
 	s.ensureHostTools()
+	_ = s.ensureHostSSHBridge()
 	s.desktopViews.background(s.changeDesktopVisibility)
 	s.browserViews.background(s.changeBrowserVisibility)
 	return nil
@@ -269,6 +270,7 @@ func (s *Server) monitorHealthTick(token string, healthFailures *int) {
 	}
 	*healthFailures = 0
 	s.ensureHostTools()
+	_ = s.ensureHostSSHBridge()
 }
 
 func (s *Server) monitor(ctx context.Context) {
@@ -678,6 +680,7 @@ func (s *Server) stopEnvironment() (returned error) {
 	s.desktopAppOps.cancelAll()
 	s.closeProjectShares()
 	s.closeHostTools()
+	s.closeHostSSHBridge()
 	s.notifications.stopWatcher()
 	if _, err := os.Stat(filepath.Join(s.instanceDir(), "lima.yaml")); !containerenv.Configured(s.profile) && os.IsNotExist(err) {
 		return nil
@@ -809,6 +812,7 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 	v.Config.ProxyURL, v.Config.ProxyRevision = old.ProxyURL, old.ProxyRevision
 	// The guest identity lives outside settings and is loaded anew on each read.
 	v.Config.GuestProfile = old.GuestProfile
+	v.Preferences = normalizeDisplayPreferences(v.Preferences)
 	s.mu.Lock()
 	oldPrefs := s.preferences
 	resumeVersion := s.safety.pauseVersion
