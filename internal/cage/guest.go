@@ -417,6 +417,12 @@ func RequiredToolVersions() map[string]string {
 
 func ToolsUpdateScript() string { return ToolsUpdateScriptFor(false) }
 
+// ToolInstallScriptFor returns a self-contained guest maintenance script that
+// installs or upgrades a single Built-in Tool CLI package on an existing VM.
+func ToolInstallScriptFor(tool string, tls12Compat bool) string {
+	return "set -euo pipefail\nexport PATH=\"$HOME/.local/bin:$PATH\"\n" + InstallTLS12Prelude(tls12Compat) + aptBootstrapScript(true) + ToolInstallPrelude() + fmt.Sprintf("cage_install_tool %s\n", shellescape.Quote(tool))
+}
+
 func ToolsUpdateScriptFor(tls12Compat bool) string {
 	return "set -euo pipefail\nexport PATH=\"$HOME/.local/bin:$PATH\"\n" + InstallTLS12Prelude(tls12Compat) + aptBootstrapScript(true) + ToolInstallPrelude() + `
 cage_apt_get update
@@ -427,6 +433,8 @@ cage_install_tool mise
 cage_install_tool gh
 cage_install_tool code-server
 cage_install_tool claude
+cage_install_tool codex
+cage_install_tool agy
 printf 'Cage tool packages are ready; applying browser and editor components.\n'
 `
 }

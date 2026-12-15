@@ -17,6 +17,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -128,6 +129,7 @@ type Server struct {
 	projectShares                                    map[string]*projectShare
 	hostCLIUses                                      map[*hostCLIUse]bool
 	hostCLIBrowser                                   hostCLIFocus
+	installToolCLI                                   func(context.Context, tooladapter.ToolAdapter, io.Writer) error
 	hostTools                                        *hostTools
 	hostToolsRemoved                                 bool
 	sshBridge                                        hostSSHBridgeState

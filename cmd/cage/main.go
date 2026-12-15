@@ -44,6 +44,10 @@ cage claude [args...]   Run Claude Code with the default account in the current
                    --cage-close-on-disconnect, given first, ends this interactive
                    session when the terminal disconnects instead of keeping it
                    for the workbench
+cage codex [args...]    Run Codex CLI in the current project with all arguments
+                   passed through verbatim. Installs on demand in existing VMs.
+cage agy [args...]      Run Antigravity CLI in the current project with all
+                   arguments passed through verbatim. Installs on demand in existing VMs.
 cage <name> [args...]   Use the named Cage account for this invocation.
                    Example: cage sarah -p "Review this project"
                    Project invocations share the current folder automatically.
@@ -269,17 +273,9 @@ func run() int {
 		defer cancel()
 		return workbench.RunSSHBridgeCLI(ctx, path, args[1:], os.Stdout, os.Stderr)
 	}
-	if namedAccount || slices.Contains([]string{"claude", "account", "start", "up", "status", "restart", "login"}, args[0]) || args[0] == "stop" && len(args) == 1 {
-		action := args[0]
-		parameters := args[1:]
-		var options workbench.HostCLIOptions
-		if namedAccount {
-			action, parameters = "run-by-name", args
-		} else if action == "claude" {
-			action = "run"
-			options, parameters = claudeHostOptions(parameters)
-		} else if action != "account" && action != "start" && action != "login" && len(args) != 1 {
-			return fail(fmt.Errorf("usage: cage %s", action))
+	if action, parameters, options, handled, dispatchErr := hostCLIDispatch(args, namedAccount); handled {
+		if dispatchErr != nil {
+			return fail(dispatchErr)
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
@@ -763,7 +759,7 @@ func run() int {
 		if result := cli.Main(probe, cli.Stdio()); result != 0 {
 			return result
 		}
-		if err := workbench.RunMaintenanceScript(context.Background(), path, cage.ToolsUpdateScriptFor(os.Getenv(cage.InstallTLS12Env) == "1"), os.Stdout, os.Stderr); err != nil {
+		if err := workbench.RunToolsUpdateScript(context.Background(), path, os.Getenv(cage.InstallTLS12Env) == "1", os.Stdout, os.Stderr); err != nil {
 			return fail(err)
 		}
 		return 0
@@ -861,7 +857,7 @@ func requireWorkbenchTools(args []string) []string {
 // such as `cage run ls -h`, or that answer --help themselves.
 var helpPassthrough = map[string]bool{
 	"agent": true, "run": true, "shell": true, "sh": true, "claude": true, "code": true,
-	"opencode": true, "codex": true, "vibe": true, "pi": true,
+	"opencode": true, "codex": true, "agy": true, "vibe": true, "pi": true,
 }
 
 // subcommandHelp answers `cage COMMAND --help` before the command opens or

@@ -15,6 +15,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cliconversation"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 )
 
 const terminalLimit = 12
@@ -85,6 +86,8 @@ func (m *terminalManager) startReplacing(input terminalRequest, cmd *exec.Cmd, w
 		title = fmt.Sprintf("Claude %d", m.sequence)
 	} else if kind == "claude-login" {
 		title = "Claude 账号登录"
+	} else if adapter, ok := tooladapter.DefaultRegistry().ByID(kind); ok {
+		title = fmt.Sprintf("%s %d", adapter.Identity().DisplayName, m.sequence)
 	}
 	session := newTerminalSession(file)
 	session.programStatus.id = input.programStatusID
