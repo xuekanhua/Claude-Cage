@@ -1,18 +1,33 @@
 import fcntl
 import json
 import os
+import socket
 import sys
 import tempfile
 from pathlib import Path
 
-def owner(window, pid_atom):
+
+def signal_governor(runtime, show):
+    sock_path = runtime / 'display-governor.sock'
+    if not sock_path.exists():
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            client.connect(str(sock_path))
+            client.sendall(b'show\n' if show else b'hide\n')
+    except OSError:
+        pass
+
+
+def owner(window, pid_atom, match_exe):
     from Xlib import X
     prop = window.get_full_property(pid_atom, X.AnyPropertyType)
     if prop is None or len(prop.value) != 1:
         return None
     pid = int(prop.value[0])
     try:
-        if Path(f'/proc/{pid}/exe').resolve() != Path('/usr/lib/claude-desktop/claude-desktop'):
+        if match_exe != '*' and Path(f'/proc/{pid}/exe').resolve() != Path(match_exe):
             return None
         fields = Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1].split()
         return [pid, fields[19]]
@@ -20,16 +35,20 @@ def owner(window, pid_atom):
         return None
 
 
-def visibility(show):
-    runtime = Path('/run/desktop-session')
+def visibility(show, runtime_dir='/run/desktop-session', display_name=':78', match_exe='/usr/lib/claude-desktop/claude-desktop'):
+    runtime = Path(runtime_dir)
     if not runtime.is_dir():
         return
+    if show:
+        signal_governor(runtime, True)
     # Startup and legacy unmanaged sessions must remain viewable before the
     # managed session is ready. Previously hidden windows can always restore.
-    if not (runtime / 'keyring-ready').exists() and not (runtime / 'hidden-windows.json').exists():
+    if runtime_dir == '/run/desktop-session' and not (runtime / 'keyring-ready').exists() and not (runtime / 'hidden-windows.json').exists():
+        if not show:
+            signal_governor(runtime, False)
         return
     from Xlib import X, display, error, protocol
-    os.environ.update(DISPLAY=':78', XAUTHORITY=str(runtime / 'Xauthority'))
+    os.environ.update(DISPLAY=display_name, XAUTHORITY=str(runtime / 'Xauthority'))
     os.umask(0o077)
     with (runtime / 'visibility.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -44,7 +63,7 @@ def visibility(show):
                 for key, identity in saved['windows'].items():
                     window = connection.create_resource_object('window', int(key))
                     try:
-                        if owner(window, pid_atom) != identity:
+                        if owner(window, pid_atom, match_exe) != identity:
                             continue
                         window.map()
                         mapped.append(window.id)
@@ -65,7 +84,7 @@ def visibility(show):
             for wid in clients.value if clients is not None else []:
                 window = connection.create_resource_object('window', int(wid))
                 try:
-                    identity = owner(window, pid_atom)
+                    identity = owner(window, pid_atom, match_exe)
                     if identity is None or window.get_attributes().map_state != X.IsViewable:
                         continue
                     saved['windows'][str(window.id)] = identity
@@ -73,6 +92,7 @@ def visibility(show):
                 except error.XError:
                     continue
             if not windows:
+                signal_governor(runtime, False)
                 return
             if active is not None and len(active.value) == 1 and str(int(active.value[0])) in saved['windows']:
                 saved['active'] = int(active.value[0])
@@ -83,14 +103,19 @@ def visibility(show):
             Path(pending.name).replace(saved_file)
             for window in windows:
                 try:
-                    if owner(window, pid_atom) == saved['windows'][str(window.id)]:
+                    if owner(window, pid_atom, match_exe) == saved['windows'][str(window.id)]:
                         window.unmap()
                 except error.XError:
                     continue
             connection.sync()
+            signal_governor(runtime, False)
         finally:
             connection.close()
 
 
 if __name__ == '__main__':
-    visibility(sys.argv[1] == 'true')
+    show = sys.argv[1] == 'true'
+    runtime_dir = sys.argv[2] if len(sys.argv) > 2 else '/run/desktop-session'
+    display_name = sys.argv[3] if len(sys.argv) > 3 else ':78'
+    match_exe = sys.argv[4] if len(sys.argv) > 4 else '/usr/lib/claude-desktop/claude-desktop'
+    visibility(show, runtime_dir, display_name, match_exe)

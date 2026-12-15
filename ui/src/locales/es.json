@@ -3755,5 +3755,11 @@
   "极速（1x）": "Rápido (1x)",
   "均衡（1.5x）": "Equilibrado (1.5x)",
   "清晰（2x）": "Nítido (2x)",
-  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Límite aproximado de 3 M píxeles en Equilibrado y 5 M en Nítido; Rápido también activa codificación de baja latencia."
+  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Límite aproximado de 3 M píxeles en Equilibrado y 5 M en Nítido; Rápido también activa codificación de baja latencia.",
+  "当前画布分辨率": "Resolución del lienzo activo",
+  "画布像素总量": "Total de píxeles del lienzo",
+  "像素预算缩放": "Escalado por presupuesto de píxeles",
+  "已触发像素预算缩放": "Escalado por presupuesto activo",
+  "未触发缩放": "Sin escalado",
+  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "El lienzo de alta resolución se ha escalado suavemente según el presupuesto de píxeles para mantener fluidez al desplazarse e interactuar."
 }

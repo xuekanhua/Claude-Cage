@@ -76,6 +76,8 @@ export class AudioOutput {
     this.generation++;
     this.deps.clearTimeout(this.retry);
     this.retry = null;
+    this.deps.clearTimeout(this.idleTimer);
+    this.idleTimer = null;
     this.opening = false;
     const socket = this.socket;
     this.socket = null;
@@ -133,7 +135,18 @@ export class AudioOutput {
           } catch { confirmed = false; }
           if (!confirmed) socket.close();
           else if (this.sleeping) this.onState("idle");
+          else {
+            this.deps.clearTimeout(this.idleTimer);
+            this.idleTimer = this.deps.setTimeout(() => {
+              this.idleTimer = null;
+              if (!live() || this.sleeping) return;
+              this.sleep();
+              this.onState("idle");
+            }, 1000);
+          }
         } else if (confirmed) {
+          this.deps.clearTimeout(this.idleTimer);
+          this.idleTimer = null;
           // Only all-zero PCM is silence. Keep short gaps in the playback
           // buffer, and keep listening while idle to retain the first sample.
           if (silentPacket(data)) {

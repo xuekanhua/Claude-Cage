@@ -3755,5 +3755,11 @@
   "极速（1x）": "Rapide (1x)",
   "均衡（1.5x）": "Équilibré (1.5x)",
   "清晰（2x）": "Net (2x)",
-  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Plafond d'environ 3 Mpx en Équilibré et 5 Mpx en Net ; le mode Rapide active aussi un encodage à faible latence."
+  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Plafond d'environ 3 Mpx en Équilibré et 5 Mpx en Net ; le mode Rapide active aussi un encodage à faible latence.",
+  "当前画布分辨率": "Résolution du canevas actif",
+  "画布像素总量": "Nombre total de pixels du canevas",
+  "像素预算缩放": "Mise à l'échelle par budget de pixels",
+  "已触发像素预算缩放": "Mise à l'échelle par budget active",
+  "未触发缩放": "Non réduite",
+  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "Le canevas haute résolution est mis à l'échelle en douceur selon le budget de pixels afin de garder le défilement et les interactions fluides."
 }

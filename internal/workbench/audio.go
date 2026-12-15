@@ -10,7 +10,17 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const audioCaptureCommand = "exec /usr/bin/parec --server=unix:/run/audio-output/native --record --raw --format=s16le --rate=48000 --channels=2 --device=null.monitor --latency-msec=20"
+const audioCaptureCommand = "if [ -x /usr/local/libexec/audio-output ]; then exec /usr/local/libexec/audio-output unix:/run/audio-output/native null; fi; exec /usr/bin/parec --server=unix:/run/audio-output/native --record --raw --format=s16le --rate=48000 --channels=2 --device=null.monitor --latency-msec=20"
+
+type cancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelReadCloser) Close() error {
+	c.cancel()
+	return c.ReadCloser.Close()
+}
 
 var audioFormat = struct {
 	Format     string `json:"format"`
@@ -49,6 +59,9 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
+	if s.audioStartCommand != nil {
+		cmd = s.audioStartCommand(ctx, command)
+	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
@@ -59,7 +72,7 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { cancel(); pipe.Close(); _ = cmd.Wait() }()
-	s.streamAudio(w, r.WithContext(ctx), pipe)
+	s.streamAudio(w, r.WithContext(ctx), cancelReadCloser{ReadCloser: pipe, cancel: cancel})
 }
 
 func (s *Server) streamAudio(w http.ResponseWriter, r *http.Request, source io.ReadCloser) {

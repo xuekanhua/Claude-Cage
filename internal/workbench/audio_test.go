@@ -7,10 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/gorilla/websocket"
 )
 
@@ -72,5 +76,59 @@ func TestAudioStreamsWholeFramesAndClosesOnCancellation(t *testing.T) {
 	case <-finished:
 	case <-time.After(time.Second):
 		t.Fatal("audio handler leaked")
+	}
+}
+
+func TestAudioMuteDisconnectKillsCaptureImmediatelyWhileSilent(t *testing.T) {
+	if !strings.Contains(audioCaptureCommand, "/usr/local/libexec/audio-output") || !strings.Contains(audioCaptureCommand, "/usr/bin/parec") {
+		t.Fatalf("audioCaptureCommand should invoke event-gated audio-output with parec fallback: %q", audioCaptureCommand)
+	}
+	s := testServer(t)
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), cage.EnvironmentRecord{Directory: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	dir := s.instanceDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(filepath.Join(dir, "cage-running.json"), map[string]int{"pid": os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 2)
+	killed := make(chan struct{}, 2)
+	s.audioStartCommand = func(ctx context.Context, _ string) *exec.Cmd {
+		// Simulate an idle event-gated guest audio-output process that emits no PCM while silent.
+		started <- struct{}{}
+		go func() {
+			<-ctx.Done()
+			killed <- struct{}{}
+		}()
+		return exec.CommandContext(ctx, "sleep", "30")
+	}
+	server := httptest.NewServer(s.handler())
+	defer server.Close()
+	s.origin = server.URL
+	ws, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(server.URL, "http")+"/api/audio?silence=compact",
+		http.Header{"Origin": {server.URL}, "Cookie": {s.cookieName() + "=" + s.session}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("audio capture command did not start")
+	}
+	_, header, err := ws.ReadMessage()
+	if err != nil || !strings.Contains(string(header), `"sample_rate":48000`) {
+		t.Fatalf("missing audio format header: %q %v", header, err)
+	}
+	// Mute closes the WebSocket while no PCM bytes are flowing; guest capture must be killed immediately.
+	_ = ws.Close()
+	select {
+	case <-killed:
+	case <-time.After(time.Second):
+		t.Fatal("muting while silent did not immediately cancel guest audio capture")
 	}
 }

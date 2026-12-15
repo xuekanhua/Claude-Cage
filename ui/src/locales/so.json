@@ -3755,5 +3755,11 @@
   "极速（1x）": "Degdeg (1x)",
   "均衡（1.5x）": "Dheellitiran (1.5x)",
   "清晰（2x）": "Cad (2x)",
-  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Dheellitiran waxaa lagu xaddidaa qiyaastii 3M piksel, Cadna 5M piksel; Degdeg waxay kaloo furtaa hab-kodeyn daahid yar."
+  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Dheellitiran waxaa lagu xaddidaa qiyaastii 3M piksel, Cadna 5M piksel; Degdeg waxay kaloo furtaa hab-kodeyn daahid yar.",
+  "当前画布分辨率": "Xallinta shaashadda hadda",
+  "画布像素总量": "Wadarta pixels ee shaashadda",
+  "像素预算缩放": "Miisaamidda miisaaniyadda pixel",
+  "已触发像素预算缩放": "Miisaamidda miisaaniyadda pixel waa shaqaynaysaa",
+  "未触发缩放": "Lama miisaamin",
+  "当前高分大屏画布已按像素预算平滑缩放，以保持滚动与交互流畅。": "Shaashadda xallinta sare si habsami leh ayaa loo miisaamay iyadoo la raacayo miisaaniyadda pixel si rogidda iyo falgalku u fududaadaan."
 }

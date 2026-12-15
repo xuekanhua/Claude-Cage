@@ -2,8 +2,11 @@ package workbench
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -172,5 +175,118 @@ func TestWindowsAutomaticMemoryForStoppedAndRunningVM(t *testing.T) {
 			// The running VM was manually sized before the user restored auto.
 			check(7, true)
 		}
+	}
+}
+
+func TestResourceStatusAppleSiliconHighCoreRecommendationAndManualPreservation(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("Apple Silicon default path")
+	}
+	oldMem, oldCPU := host.MemGiB, host.CPUs
+	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
+	host.MemGiB = func() int { return 32 }
+	host.CPUs = func() int { return 16 }
+	if prev, ok := os.LookupEnv("AGENT_VM_HOST_SHARE"); ok {
+		t.Cleanup(func() { _ = os.Setenv("AGENT_VM_HOST_SHARE", prev) })
+		_ = os.Unsetenv("AGENT_VM_HOST_SHARE")
+	}
+	s := testServer(t)
+	w := request(s, "GET", "/api/environment/resources", "", "", true)
+	if w.Code != 200 {
+		t.Fatalf("GET /api/environment/resources = %d %s", w.Code, w.Body.String())
+	}
+	var status struct {
+		Automatic       bool `json:"automatic"`
+		CPUs            int  `json:"cpus"`
+		MaxCPUs         int  `json:"max_cpus"`
+		RecommendedCPUs int  `json:"recommended_cpus"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if !status.Automatic || status.CPUs != 12 || status.MaxCPUs != 12 || status.RecommendedCPUs != 12 {
+		t.Fatalf("unexpected 16-core Apple Silicon status: %+v", status)
+	}
+	// Save a manual 4-vCPU limit and confirm subsequent reads preserve it untouched.
+	if w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":false,"memory_gib":6,"cpus":4}}`, true); w.Code != 200 {
+		t.Fatalf("POST manual allocation = %d %s", w.Code, w.Body.String())
+	}
+	w = request(s, "GET", "/api/environment/resources", "", "", true)
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Automatic || status.CPUs != 4 || status.RecommendedCPUs != 12 {
+		t.Fatalf("manual CPU limit overwritten or recommendation wrong: %+v", status)
+	}
+}
+
+func TestResourceStatusReportsActiveCanvasResolutionAndBudgetScaling(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+	s.preferences.DisplayPreset = "balanced"
+	s.preferences.BalancedDisplay = true
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), cage.EnvironmentRecord{Directory: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	dir := s.instanceDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(filepath.Join(dir, "cage-running.json"), map[string]int{"pid": os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	s.browserControl = browserClientForTest(t, s, browserTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.URL.Path != "/resize" {
+			t.Fatalf("unexpected browser request: %s %s", r.Method, r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true,"scale":1.0625}`))}, nil
+	}))
+
+	// Browser resize that hit pixel budget scaling.
+	w := request(s, "POST", "/api/browser/resize", s.origin, `{"width":2320,"height":1284,"scale":1.0625,"budget_scaled":true}`, true)
+	if w.Code != 200 {
+		t.Fatalf("POST /api/browser/resize = %d %s", w.Code, w.Body.String())
+	}
+
+	w = request(s, "GET", "/api/environment/resources", "", "", true)
+	if w.Code != 200 {
+		t.Fatalf("GET /api/environment/resources = %d %s", w.Code, w.Body.String())
+	}
+	var status struct {
+		Display *struct {
+			Source       string  `json:"source"`
+			Preset       string  `json:"preset"`
+			Width        int     `json:"width"`
+			Height       int     `json:"height"`
+			Scale        float64 `json:"scale"`
+			Pixels       int64   `json:"pixels"`
+			PixelBudget  int64   `json:"pixel_budget"`
+			BudgetScaled bool    `json:"budget_scaled"`
+		} `json:"display"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Display == nil {
+		t.Fatalf("expected display canvas status in /api/environment/resources: %s", w.Body.String())
+	}
+	if status.Display.Source != "browser" || status.Display.Preset != "balanced" ||
+		status.Display.Width != 2320 || status.Display.Height != 1284 ||
+		status.Display.Pixels != 2320*1284 || status.Display.PixelBudget != 3_000_000 ||
+		!status.Display.BudgetScaled {
+		t.Fatalf("unexpected display status: %+v", status.Display)
+	}
+
+	// Non-scaled resize clears budget_scaled flag.
+	w = request(s, "POST", "/api/browser/resize", s.origin, `{"width":1500,"height":1050,"scale":1.5}`, true)
+	if w.Code != 200 {
+		t.Fatalf("POST /api/browser/resize = %d %s", w.Code, w.Body.String())
+	}
+	w = request(s, "GET", "/api/environment/resources", "", "", true)
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || status.Display == nil {
+		t.Fatalf("GET /api/environment/resources = %s (%v)", w.Body.String(), err)
+	}
+	if status.Display.Width != 1500 || status.Display.Height != 1050 || status.Display.Pixels != 1_575_000 || status.Display.BudgetScaled {
+		t.Fatalf("expected unscaled display status: %+v", status.Display)
 	}
 }

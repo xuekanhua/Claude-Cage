@@ -209,3 +209,65 @@ func TestDesktopFailedRestoreReleasesItsViewer(t *testing.T) {
 		t.Fatal("viewer leaked after failure")
 	}
 }
+
+func TestDesktopInstanceVisibilityAcquiresAndSuspendsPerInstance(t *testing.T) {
+	s := testServer(t)
+	type event struct {
+		id   string
+		show bool
+	}
+	events := make(chan event, 8)
+	s.desktopInstanceDisplayUpdate = func(id string, show bool) error {
+		events <- event{id: id, show: show}
+		return nil
+	}
+
+	relA1, err := s.acquireDesktopInstanceView("aaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-events; ev.id != "aaaaaaaaaaaaaaaaaaaaaaaa" || !ev.show {
+		t.Fatalf("expected instance A show, got %+v", ev)
+	}
+
+	relB, err := s.acquireDesktopInstanceView("bbbbbbbbbbbbbbbbbbbbbbbb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-events; ev.id != "bbbbbbbbbbbbbbbbbbbbbbbb" || !ev.show {
+		t.Fatalf("expected instance B show, got %+v", ev)
+	}
+
+	// Second viewer on A keeps A visible when first viewer releases.
+	relA2, err := s.acquireDesktopInstanceView("aaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relA1()
+	select {
+	case ev := <-events:
+		t.Fatalf("unexpected visibility change while second viewer active: %+v", ev)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Releasing last viewer on A suspends A quickly without touching B.
+	relA2()
+	select {
+	case ev := <-events:
+		if ev.id != "aaaaaaaaaaaaaaaaaaaaaaaa" || ev.show {
+			t.Fatalf("expected instance A hide, got %+v", ev)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("instance A was not suspended promptly after last viewer disconnected")
+	}
+
+	relB()
+	select {
+	case ev := <-events:
+		if ev.id != "bbbbbbbbbbbbbbbbbbbbbbbb" || ev.show {
+			t.Fatalf("expected instance B hide, got %+v", ev)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("instance B was not suspended promptly after last viewer disconnected")
+	}
+}

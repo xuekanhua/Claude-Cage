@@ -163,7 +163,7 @@ func (a ResourceAllocation) StartLimits(warn io.Writer) (int, int, error) {
 func (a ResourceAllocation) Limits(m HostMemory) (memory, cpus int, err error) {
 	memory, cpus = ResourceLimits()
 	if a.Automatic {
-		return AutomaticMemoryGiB(memory, m), cpus, nil
+		return AutomaticMemoryGiB(memory, m), AutomaticCPUs(cpus), nil
 	}
 	if a.MemoryGiB < 2 || a.MemoryGiB > memory || a.CPUs < 1 {
 		return 0, 0, fmt.Errorf("内存上限须为 2–%d GiB，CPU 须为 1–%d 个逻辑核心", memory, cpus)

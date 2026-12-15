@@ -60,12 +60,18 @@ export function applyVNCEncoding(client, preset) {
   client.compressionLevel = compressionLevel;
 }
 
+// Hidden views immediately disconnect their VNC subscription so background
+// displays stop contending for guest software rendering and host decoding.
+export function remoteStreamWanted({ visible, windowVisible }) {
+  return Boolean(visible && windowVisible);
+}
+
 // The guest reports its running pixel density. Zoom changes its logical workspace size,
 // while noVNC fits the resulting framebuffer into the available CSS area.
 // A guest that follows its viewer is given pixelRatio, the density of the
 // screen showing it: it renders up to the active preset's density and total
 // pixel budget, and zoom changes the density instead of the pixel count.
-export function displayGeometry({ width, height }, { desktop = false, zoom = 1, density = 2, preset, pixelRatio, hostScale = 1 } = {}) {
+function computeDisplayGeometry({ width, height }, { desktop = false, zoom = 1, density = 2, preset, pixelRatio, hostScale = 1 } = {}) {
   if (width < (desktop ? 320 : 160) || height < 240) return null;
   const follow = pixelRatio > 0;
   const automatic = desktop && zoom === "auto" && !follow;
@@ -83,8 +89,10 @@ export function displayGeometry({ width, height }, { desktop = false, zoom = 1, 
   // Native Windows uses guest DPI; Linux follows the host screen density under
   // the preset's total pixel budget so large Retina panes stay smooth.
   const pixelBudget = follow ? activePreset.pixelBudget : automatic ? 12_000_000 : 0;
-  const limit = Math.min(1, 8192 / (width * ratio), 8192 / (height * ratio),
-    pixelBudget > 0 ? Math.sqrt(pixelBudget / (width * height * ratio * ratio)) : 1);
+  const budgetLimit = pixelBudget > 0 ? Math.sqrt(pixelBudget / (width * height * ratio * ratio)) : 1;
+  const edgeLimit = Math.min(8192 / (width * ratio), 8192 / (height * ratio));
+  const limit = Math.min(1, edgeLimit, budgetLimit);
+  const budgetScaled = pixelBudget > 0 && budgetLimit < 1 && budgetLimit <= edgeLimit;
   // A full-density 2× framebuffer fits an integer CSS canvas when its
   // dimensions are even. Preserve single-pixel steps at other densities and limits.
   const step = ratio === 2 && limit === 1 ? 2 : 1;
@@ -100,10 +108,17 @@ export function displayGeometry({ width, height }, { desktop = false, zoom = 1, 
     }
   }
   return {
-    width: Math.max(desktop ? 320 : Math.ceil(160 * scale), pixelsWide),
-    height: Math.max(desktop ? 240 : Math.ceil(240 * scale), pixelsHigh),
-    ...(follow ? { scale } : {}),
+    geometry: {
+      width: Math.max(desktop ? 320 : Math.ceil(160 * scale), pixelsWide),
+      height: Math.max(desktop ? 240 : Math.ceil(240 * scale), pixelsHigh),
+      ...(follow ? { scale } : {}),
+    },
+    budgetScaled,
   };
+}
+
+export function displayGeometry(size, options) {
+  return computeDisplayGeometry(size, options)?.geometry ?? null;
 }
 
 // Reports that the window moved to a screen of another density, or that the
@@ -134,7 +149,7 @@ export function watchPixelRatio(changed, view = window, { interval = 1000 } = {}
 // window resize. Disposing never starts another request.
 export function displaySizeSync(resize, { onError = () => {}, onSuccess = () => {}, delay = 160 } = {}) {
   let desired, applied = "", timer, busy = false, disposed = false, retries = 0;
-  const key = (size) => size ? `${size.width}x${size.height}@${size.scale ?? ""}` : "";
+  const key = (size) => size ? `${size.width}x${size.height}@${size.scale ?? ""}${size.budget_scaled ? ":capped" : ""}` : "";
   const schedule = (ms) => { clearTimeout(timer); timer = setTimeout(apply, ms); };
   async function apply() {
     timer = null;
@@ -207,11 +222,13 @@ export function followDisplaySize({
   const update = () => {
     if (disposed) return;
     const currentPreset = typeof preset === "function" ? preset() : preset;
-    sizeSync.update(displayGeometry(container.getBoundingClientRect(), {
+    const computed = computeDisplayGeometry(container.getBoundingClientRect(), {
       desktop, zoom: zoom(), density, preset: currentPreset,
       hostScale: followScreen ? hostDisplayScale(view) : 1,
       pixelRatio: followScreen ? view.devicePixelRatio : undefined,
-    }));
+    });
+    if (!computed) return;
+    sizeSync.update(computed.budgetScaled ? { ...computed.geometry, budget_scaled: true } : computed.geometry);
   };
   const sizeSync = displaySizeSync(
     async (size) => {
