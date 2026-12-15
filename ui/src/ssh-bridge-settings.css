@@ -1,0 +1,218 @@
+.settings-page .ssh-bridge-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.settings-page .ssh-bridge-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--line-subtle);
+  background: color-mix(in srgb, var(--chrome) 35%, var(--paper));
+}
+
+.settings-page .ssh-bridge-status-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-page .ssh-bridge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: var(--s-xs);
+  font-weight: 560;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.settings-page .ssh-bridge-pill--ok {
+  border-color: color-mix(in srgb, #2e9d5b 40%, var(--line));
+  background: color-mix(in srgb, #2e9d5b 12%, var(--paper));
+  color: #1f7a44;
+}
+
+.settings-page .ssh-bridge-pill--warn {
+  border-color: color-mix(in srgb, #d9822b 45%, var(--line));
+  background: color-mix(in srgb, #d9822b 12%, var(--paper));
+  color: #a65910;
+}
+
+.settings-page .ssh-bridge-pill--error {
+  border-color: color-mix(in srgb, #d14343 45%, var(--line));
+  background: color-mix(in srgb, #d14343 12%, var(--paper));
+  color: #a92828;
+}
+
+.settings-page .ssh-bridge-pill--new {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+  color: var(--accent);
+}
+
+.settings-page .ssh-bridge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-page .ssh-bridge-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, #d9822b 38%, var(--line));
+  background: color-mix(in srgb, #d9822b 8%, var(--paper));
+  font-size: var(--s-sm);
+}
+
+.settings-page .ssh-bridge-notice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-page .ssh-bridge-notice-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--strong);
+}
+
+.settings-page .ssh-bridge-notice ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--ink);
+}
+
+.settings-page .ssh-bridge-notice code,
+.settings-page .ssh-bridge-meta code,
+.settings-page .ssh-bridge-path {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.9em;
+  word-break: break-all;
+}
+
+.settings-page .ssh-bridge-alias-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.settings-page .ssh-bridge-alias-header-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-page .ssh-bridge-alias-header-copy strong {
+  font-size: var(--s-md);
+  color: var(--strong);
+}
+
+.settings-page .ssh-bridge-alias-header-copy small {
+  font-size: var(--s-xs);
+  color: var(--muted);
+}
+
+.settings-page .ssh-bridge-alias-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-page .ssh-bridge-alias-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 18px;
+  border-top: 1px solid var(--line-subtle);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.settings-page .ssh-bridge-alias-row:first-child {
+  border-top: 0;
+}
+
+.settings-page .ssh-bridge-alias-row:hover {
+  background: var(--hover);
+}
+
+.settings-page .ssh-bridge-alias-row[data-new="true"] {
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.settings-page .ssh-bridge-alias-row input[type="checkbox"] {
+  margin-top: 3px;
+  flex: 0 0 auto;
+}
+
+.settings-page .ssh-bridge-alias-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-page .ssh-bridge-alias-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-page .ssh-bridge-alias-top strong {
+  font-size: var(--s-md);
+  color: var(--strong);
+}
+
+.settings-page .ssh-bridge-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--s-xs);
+  color: var(--muted);
+}
+
+.settings-page .ssh-bridge-inline-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.settings-page .ssh-bridge-empty {
+  padding: 22px 18px;
+  font-size: var(--s-sm);
+  color: var(--muted);
+}
+
+.settings-page .ssh-bridge-feedback {
+  margin: 0 0 16px;
+  font-size: var(--s-xs);
+  color: var(--muted);
+}

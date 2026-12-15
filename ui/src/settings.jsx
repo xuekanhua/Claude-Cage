@@ -27,6 +27,7 @@ import {
   UserRound,
   Archive,
   Info,
+  Server,
 } from "lucide-react";
 import { api } from "./api";
 import "./settings.css";
@@ -45,6 +46,7 @@ import { ResourceSettings } from "./resources";
 import { DiagnosticSettings } from "./diagnostics.jsx";
 import { AccountSettings } from "./account";
 import { AboutSettings } from "./about-settings";
+import { SSHBridgeSettings } from "./ssh-bridge-settings";
 import { useTranslation } from "./interface-language.mjs";
 import { normalizeDisplayPreset } from "./remote-display.mjs";
 
@@ -104,6 +106,7 @@ const sectionGroups = [
   ],
   [
     ["network", "网络与代理", Globe2],
+    ["ssh-bridge", "Host SSH Bridge", Server],
     ["region", "时区与语言", Clock3],
     ["project", "环境与恢复", RotateCcw],
     ["about", "关于", Info],
@@ -344,6 +347,7 @@ export function SettingsPanel({
           {section === "archived-sessions" && <ArchivedSessions ready={status.ready && !busy} />}
           {section === "vault" && <PasswordVaultSettings onConfirm={onConfirm} onDirty={setAccountDirty} />}
           {section === "account" && <AccountSettings busy={busy} onDirty={setAccountDirty} onConfirm={onConfirm} />}
+          {section === "ssh-bridge" && <SSHBridgeSettings status={status} />}
           <fieldset className="settings-fields" disabled={busy && !(section === "project" && status.storage_recovery?.required)}>
             {section === "mobile" && (isRemoteClient()
               ? <section className="section-title"><h3>{tr("连接这台电脑")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>

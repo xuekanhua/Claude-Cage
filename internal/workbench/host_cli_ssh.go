@@ -255,6 +255,9 @@ func renderSSHBridgeStatus(w io.Writer, status sshbridge.Status, asJSON, control
 			if a.ProxyJump != "" {
 				extra += " jump=" + a.ProxyJump
 			}
+			if a.IsNew && !a.Approved {
+				extra += " (新)"
+			}
 			fmt.Fprintf(w, "  %s %-20s -> %s:%d%s\n", mark, a.Name, a.HostName, a.Port, extra)
 		}
 	}
