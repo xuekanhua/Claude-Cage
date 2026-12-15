@@ -30,19 +30,23 @@ func TestServeShutdownHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name, saved                  string
 		timezone, language, balanced bool
+		preset                       string
 	}{
-		{"fresh profile", "", true, true, false},
-		{"legacy missing fields", `{"keyboard":"native"}`, true, false, false},
-		{"saved manual choice", `{"auto_timezone":false,"auto_language":false}`, false, false, false},
-		{"saved automatic choice", `{"auto_timezone":true,"auto_language":true}`, true, true, false},
-		{"saved sharp display", `{"balanced_display":false}`, true, false, false},
-		{"saved balanced display", `{"balanced_display":true}`, true, false, true},
+		{"fresh profile", "", true, true, false, DisplayPresetSharp},
+		{"legacy missing fields", `{"keyboard":"native"}`, true, false, false, DisplayPresetSharp},
+		{"saved manual choice", `{"auto_timezone":false,"auto_language":false}`, false, false, false, DisplayPresetSharp},
+		{"saved automatic choice", `{"auto_timezone":true,"auto_language":true}`, true, true, false, DisplayPresetSharp},
+		{"saved sharp display", `{"balanced_display":false}`, true, false, false, DisplayPresetSharp},
+		{"saved balanced display", `{"balanced_display":true}`, true, false, true, DisplayPresetBalanced},
+		{"saved fast display preset", `{"display_preset":"fast"}`, true, false, false, DisplayPresetFast},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testServeShutdownHandoff(t, tc.saved, tc.timezone, tc.language, tc.balanced) })
+		t.Run(tc.name, func(t *testing.T) {
+			testServeShutdownHandoff(t, tc.saved, tc.timezone, tc.language, tc.balanced, tc.preset)
+		})
 	}
 }
 
-func testServeShutdownHandoff(t *testing.T, saved string, timezone, language, balanced bool) {
+func testServeShutdownHandoff(t *testing.T, saved string, timezone, language, balanced bool, preset string) {
 	const helperConfig = "CAGE_TEST_SHUTDOWN_CONFIG"
 
 	// Keep both the profile and its sibling workspace under the test directory.
@@ -122,8 +126,8 @@ func testServeShutdownHandoff(t *testing.T, saved string, timezone, language, ba
 	if preferences.AutoTimezone != timezone || preferences.AutoLanguage != language {
 		t.Fatalf("automatic defaults/override: timezone=%t language=%t", preferences.AutoTimezone, preferences.AutoLanguage)
 	}
-	if preferences.BalancedDisplay != balanced {
-		t.Fatalf("display default/override: balanced=%t", preferences.BalancedDisplay)
+	if preferences.BalancedDisplay != balanced || preferences.DisplayPreset != preset {
+		t.Fatalf("display default/override: balanced=%t preset=%q (want balanced=%t preset=%q)", preferences.BalancedDisplay, preferences.DisplayPreset, balanced, preset)
 	}
 	// New and earlier profiles alike start with the project file cache on.
 	if !preferences.ProjectFileCache {

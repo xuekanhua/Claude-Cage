@@ -120,6 +120,7 @@ func TestWorkspaceControlBridgeSecurityAndEndToEndMCP(t *testing.T) {
 		`{"workspace":"/etc"}`,
 		`{"host_plugins_off":""}`,
 		`{"browser_home_url":"javascript:alert(1)"}`,
+		`{"display_preset":"ultra"}`,
 	} {
 		res := callBridge(http.MethodPost, "/preferences", badBody)
 		res.Body.Close()
@@ -207,8 +208,17 @@ func TestWorkspaceControlBridgeSecurityAndEndToEndMCP(t *testing.T) {
 	if isErr {
 		t.Fatalf("workspace_update_preferences error: %s", out)
 	}
-	if !s.preferences.Clock12Hour || s.preferences.BalancedDisplay || s.preferences.BrowserHomeURL != "https://example.com/" {
+	if !s.preferences.Clock12Hour || s.preferences.BalancedDisplay || s.preferences.DisplayPreset != DisplayPresetSharp || s.preferences.BrowserHomeURL != "https://example.com/" {
 		t.Fatalf("preferences not persisted: %+v", s.preferences)
+	}
+	out, isErr = callMCP("workspace_update_preferences", map[string]any{
+		"display_preset": "fast",
+	})
+	if isErr {
+		t.Fatalf("workspace_update_preferences display_preset error: %s", out)
+	}
+	if s.preferences.DisplayPreset != DisplayPresetFast || s.preferences.BalancedDisplay {
+		t.Fatalf("display_preset not persisted: %+v", s.preferences)
 	}
 
 	// Read status via MCP and confirm neutral output reflects updates.
@@ -219,6 +229,10 @@ func TestWorkspaceControlBridgeSecurityAndEndToEndMCP(t *testing.T) {
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(statusOut), &parsed); err != nil {
 		t.Fatalf("decode status JSON: %v\n%s", err, statusOut)
+	}
+	prefsMap, _ := parsed["preferences"].(map[string]any)
+	if prefsMap["display_preset"] != "fast" {
+		t.Fatalf("workspace_get_status missing display_preset=fast: %v", prefsMap)
 	}
 	if word, found := hostbridge.CheckWording(&mcp.Tool{Name: "status", Description: statusOut}); found {
 		t.Fatalf("workspace_get_status leaked reserved term %q: %s", word, statusOut)

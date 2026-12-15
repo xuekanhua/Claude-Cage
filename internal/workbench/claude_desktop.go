@@ -415,11 +415,8 @@ if test -f /run/desktop-session/xsettings.pid; then echo dynamic; fi`)
 	}
 	// With a settings manager the viewer chooses the density of its own screen.
 	scale, dynamic, _ := strings.Cut(scale, "\n")
-	density := 2.0
-	if scale == "1.5" {
-		density = 1.5
-	}
-	jsonReply(w, map[string]any{"password": password, "display_scale": density, "dynamic_scale": dynamic == "dynamic"})
+	density := parseGuestDisplayScale(scale)
+	jsonReply(w, map[string]any{"password": password, "display_scale": density, "display_preset": s.displayPreset(), "dynamic_scale": dynamic == "dynamic"})
 }
 
 // The zero value is a viewer that leaves the display's density alone.

@@ -17,7 +17,7 @@ export const desktopAppPath = (plugin, app) =>
 // PluginDesktopApp is a vendor's application that a plugin runs in the
 // environment: installed from the vendor's source at its latest release,
 // updated from here, and shown in a display of its own.
-export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refreshSignal = 0, onRunningChange, onInstanceChange, onControl, status, uploads = [], visible = true, keyboard, systemClipboard = true,
+export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refreshSignal = 0, onRunningChange, onInstanceChange, onControl, status, uploads = [], visible = true, keyboard, systemClipboard = true, displayPreset,
   onStatus, onFallback, onConfirm, onDetails, onProjectOpened }) {
   const tr = useTranslation();
   const path = desktopAppPath(plugin, app.id);
@@ -224,6 +224,7 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
               onFallback={onFallback}
               onControl={handleDesktopControl}
               busy={sessionBusy}
+              displayPreset={displayPreset}
               close={() => run("stop")}
             />
           </div>

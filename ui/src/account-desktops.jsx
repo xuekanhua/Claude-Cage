@@ -24,7 +24,7 @@ import { commitDesktopText } from "./desktop-text-input.mjs";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
-import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
+import { applyVNCEncoding, displayPresetForDensity, followDisplaySize, limitDisplayHandshake, normalizeDisplayPreset } from "./remote-display.mjs";
 import { clientStorageKey, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
@@ -641,6 +641,7 @@ export function DesktopPane({
   onExitSplit,
   close,
   busy,
+  displayPreset,
 }) {
   const tr = useTranslation();
   const box = useRef(null);
@@ -648,6 +649,7 @@ export function DesktopPane({
   const input = useRef(null);
   const clipboardRef = useRef(null);
   const clipboardReady = useRef(false);
+  const credentialsPreset = useRef(undefined);
   const screenVisible = visible && windowVisible;
   const clipboardState = desktopClipboardState({
     ready,
@@ -658,8 +660,9 @@ export function DesktopPane({
   });
   const clipboardVisibleRef = useRef(clipboardState.pollingVisible);
   clipboardVisibleRef.current = clipboardState.pollingVisible;
-  const current = useRef({ visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback });
-  current.current = { visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback };
+  const current = useRef({ visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback, displayPreset });
+  current.current = { visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback, displayPreset };
+  const resolvedPreset = () => normalizeDisplayPreset(current.current.displayPreset || credentialsPreset.current);
   const [message, setMessage] = useState("");
   const [sizeError, setSizeError] = useState(false);
   const [connected, setConnected] = useState(false);
@@ -724,6 +727,10 @@ export function DesktopPane({
     return () => onControl(account.id, null);
   }, [account.id, onControl]);
   useEffect(() => {
+    if (rfb.current) applyVNCEncoding(rfb.current, normalizeDisplayPreset(displayPreset || credentialsPreset.current));
+    sizingRef.current?.update();
+  }, [displayPreset]);
+  useEffect(() => {
     if (!screenVisible) return;
     const container = box.current;
     if (!container) return;
@@ -756,8 +763,9 @@ export function DesktopPane({
     };
     const credentials = new AbortController();
     api(path + "/vnc-credentials", undefined, "GET", {}, { signal: credentials.signal })
-      .then(({ password, native_input, display_scale, dynamic_scale }) => {
+      .then(({ password, native_input, display_scale, display_preset, dynamic_scale }) => {
         if (!live) return;
+        credentialsPreset.current = display_preset || displayPresetForDensity(display_scale);
         client = new RFB(container, runtimeSocketURL(path + "/vnc"), {
           credentials: { password },
         });
@@ -771,8 +779,7 @@ export function DesktopPane({
         // noVNC's own request would use CSS pixels at 96 DPI.
         client.resizeSession = false;
         client.focusOnClick = true;
-        client.qualityLevel = 8;
-        client.compressionLevel = 2;
+        applyVNCEncoding(client, resolvedPreset());
         client.addEventListener("firstframe", () => {
           if (!live) return;
           failures.current = 0;
@@ -786,7 +793,7 @@ export function DesktopPane({
           // A session started by an earlier version keeps 96 DPI and reports
           // display_scale 1: its pane is sized in CSS pixels as before.
           sizing = followDisplaySize({
-            client, container, desktop: true, density: display_scale ?? 1, follow: dynamic_scale === true,
+            client, container, desktop: true, density: display_scale ?? 1, preset: resolvedPreset, follow: dynamic_scale === true,
             resize: (size) => api(path + "/resize", size),
             onError: () => { if (live) setSizeError(true); },
             onSuccess: () => { if (live) setSizeError(false); },
@@ -999,6 +1006,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
     renderDefault,
     defaultControl,
     onActivePane,
+    displayPreset,
   },
   ref,
 ) {
@@ -1183,6 +1191,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
             onControl={setControl}
             onExitSplit={panes.length > 1 ? () => model.hidePane(a.id) : undefined}
             busy={Boolean(model.pending) || desktopUpdating}
+            displayPreset={displayPreset}
             close={() => model.act(a, "stop")}
           />;
         })}

@@ -104,6 +104,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "此 Desktop 尚未启动", 409)
 			return
 		}
+		reply["display_preset"] = s.displayPreset()
 		w.Header().Set("Cache-Control", "no-store")
 		jsonReply(w, reply)
 		return
@@ -170,10 +171,7 @@ func accountDesktopCredentials(b []byte) (map[string]any, bool) {
 	}
 	dynamic, density := len(b) > 9, 1.0
 	if dynamic {
-		density = 2
-		if strings.TrimSpace(string(b[10:])) == "1.5" {
-			density = 1.5
-		}
+		density = parseGuestDisplayScale(string(b[10:]))
 	}
 	return map[string]any{"password": string(b[:8]), "native_input": b[8] == '1', "display_scale": density, "dynamic_scale": dynamic}, true
 }

@@ -37,6 +37,7 @@ import { api, normalizeURL, native, nativeAvailable } from "./api";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { RemoteView, TerminalView, Modal } from "./views";
+import { normalizeDisplayPreset } from "./remote-display.mjs";
 import { usePasswordVault } from "./password-vault";
 import { SettingsPanel } from "./settings";
 import { SetupProgress } from "./setup-progress";
@@ -2282,6 +2283,7 @@ function App() {
                   onControl={handlePluginDesktopControl}
                   plugin={openPage.plugin} app={openPage.app} status={status} uploads={desktopFiles.uploads} visible={!settingsOpen && windowVisible}
                   keyboard={status.keyboard} systemClipboard={browser.capabilities?.systemClipboard !== false}
+                  displayPreset={settings ? normalizeDisplayPreset(settings.display_preset, Boolean(settings.balanced_display)) : undefined}
                   onStatus={notify} onFallback={(text, message) => setTransfer({ text, message })} onConfirm={confirm} onDetails={() => setDetails(true)}
                   onProjectOpened={async () => { await refreshSettings(); await refreshStatus.current?.(); }} />
                 : managementPage === "plugin-view" && pluginView.startsWith("app:") ? <p>{tr("此环境不支持")}</p>
@@ -2325,6 +2327,7 @@ function App() {
               windowVisible={windowVisible}
               keyboard={status.keyboard}
               systemClipboard={browser.capabilities?.systemClipboard !== false}
+              displayPreset={settings ? normalizeDisplayPreset(settings.display_preset, Boolean(settings.balanced_display)) : undefined}
               uploads={desktopFiles.uploads}
               status={status}
               onProjectOpened={async () => { await refreshSettings(); await refreshStatus.current?.(); }}
@@ -2335,6 +2338,7 @@ function App() {
                 uploads={desktopFiles.uploads}
                 onProjectOpened={async () => { await refreshSettings(); await refreshStatus.current?.(); }}
                 status={status} visible={!settingsOpen && !managementPage} remoteRef={remote} focused={focused}
+                displayPreset={settings ? normalizeDisplayPreset(settings.display_preset, Boolean(settings.balanced_display)) : undefined}
                 onStatus={notify} onFallback={(text, message) => setTransfer({ text, message })}
                 onDetails={() => setDetails(true)}
                 refreshSignal={defaultDesktopSignal}
@@ -2375,6 +2379,7 @@ function App() {
                       {status.ready && <RemoteView ref={remote} retainWhileHidden={retainBrowser} visible={Boolean(liveBrowserVisible && !settingsOpen && liveBrowser?.kind !== "browser-settings")}
                         copyScope={webPanes.map(tab => `${tab.id}:${tab.document || ""}`).join("|")}
                         focused={dualBrowser || liveBrowser?.id === active} keyboard={status.keyboard}
+                        displayPreset={settings ? normalizeDisplayPreset(settings.display_preset, Boolean(settings.balanced_display)) : undefined}
                         systemClipboard={browser.capabilities?.systemClipboard !== false}
                         tabId={liveBrowser?.id} onStatus={notify}
                         onFallback={(text, message) => setTransfer({ text, message })} />}

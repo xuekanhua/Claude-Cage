@@ -1039,6 +1039,62 @@ func TestGuestStartRecoversFromTruncatedGuestFiles(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct {
+		envScale  string
+		wantScale float64
+		wantText  string
+	}{
+		{"1", 1, "1\n"},
+		{"1.5", 1.5, "1.5\n"},
+		{"2", 2, "2\n"},
+		{"99", 2, "2\n"},
+	} {
+		t.Run("browser-control-scale-"+tc.envScale, func(t *testing.T) {
+			dir := t.TempDir()
+			home := filepath.Join(dir, "home")
+			etcDir := filepath.Join(dir, "etc")
+			if err := os.MkdirAll(filepath.Join(home, ".config", "workbench"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(etcDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".config", "workbench", "code-server.yaml"), []byte("auth: password\npassword: editor-secret\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctrlPath := filepath.Join(etcDir, "browser-control.json")
+			scalePath := filepath.Join(etcDir, "display-scale")
+			cmd := exec.Command("python3", "-c", ctrlScript)
+			cmd.Env = append(os.Environ(),
+				"CAGE_DISPLAY_SCALE="+tc.envScale,
+				"CAGE_WORKSPACE=/work",
+				"CAGE_USER_HOME="+home,
+				"CTRL_PATH="+ctrlPath,
+				"SCALE_PATH="+scalePath,
+				"FSYNC_DIRS="+etcDir,
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			scaleRaw, err := os.ReadFile(scalePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(scaleRaw) != tc.wantText {
+				t.Fatalf("display-scale = %q, want %q", scaleRaw, tc.wantText)
+			}
+			raw, err := os.ReadFile(ctrlPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				DisplayScale float64 `json:"display_scale"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil || got.DisplayScale != tc.wantScale {
+				t.Fatalf("browser-control.json display_scale = %v (err=%v), want %v", got.DisplayScale, err, tc.wantScale)
+			}
+		})
+	}
 
 	// 3. PYCODE recovers truncated/corrupt Chromium Preferences atomically.
 	prefStart := strings.Index(guestStart, "import json, os\nfrom pathlib import Path\np = Path.home()")

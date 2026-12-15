@@ -275,6 +275,10 @@ func TestGuestDisplayScale(t *testing.T) {
 		{"legacy missing field stays sharp", `{"keyboard":"native"}`, "2"},
 		{"explicit sharp", `{"balanced_display":false}`, "2"},
 		{"explicit balanced", `{"balanced_display":true}`, "1.5"},
+		{"preset fast", `{"display_preset":"fast"}`, "1"},
+		{"preset balanced", `{"display_preset":"balanced"}`, "1.5"},
+		{"preset sharp", `{"display_preset":"sharp"}`, "2"},
+		{"preset takes precedence over legacy flag", `{"display_preset":"fast","balanced_display":true}`, "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

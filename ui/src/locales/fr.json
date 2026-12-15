@@ -1,5 +1,5 @@
 {
-"share.unmounted": "Le partage de base est démonté et la machine virtuelle continue de tourner. Enregistrez le travail, arrêtez l'environnement puis relancez-le pour remonter le partage ; les sessions en cours sont interrompues. Il ne redémarre pas tout seul cette fois.",
+  "share.unmounted": "Le partage de base est démonté et la machine virtuelle continue de tourner. Enregistrez le travail, arrêtez l'environnement puis relancez-le pour remonter le partage ; les sessions en cours sont interrompues. Il ne redémarre pas tout seul cette fois.",
   "browser.ssh.forward": "Échec de la connexion au navigateur : l’environnement est joint, mais le composant navigateur n’a pas accepté la redirection ; il est peut-être encore en cours de démarrage ou arrêté. Attendez la fin du démarrage de l’environnement, puis reconnectez le navigateur ; si l’échec persiste, redémarrez l’environnement.",
   "browser.ssh.host_key": "Échec de la connexion au navigateur : la clé d’hôte SSH de l’environnement n’a pas été validée. Relancez la vérification de l’environnement dans les paramètres ; si l’échec persiste, exportez un paquet de diagnostic.",
   "browser.ssh.auth": "Échec de la connexion au navigateur : l’environnement a refusé l’authentification SSH. Relancez la vérification de l’environnement dans les paramètres ou redémarrez-le ; si l’échec persiste, exportez un paquet de diagnostic.",
@@ -3750,5 +3750,10 @@
   "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}": "Réglages enregistrés, mais le cœur du proxy n'a pas pu se lier à la carte de sortie choisie. L'accès externe reste fermé : {0}",
   "{0}（未启用）": "{0} (désactivée)",
   "{0}（无 IPv4）": "{0} (sans IPv4)",
-  "{0}（不存在）": "{0} (absente)"
+  "{0}（不存在）": "{0} (absente)",
+  "显示预设": "Préréglage d'affichage",
+  "极速（1x）": "Rapide (1x)",
+  "均衡（1.5x）": "Équilibré (1.5x)",
+  "清晰（2x）": "Net (2x)",
+  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Plafond d'environ 3 Mpx en Équilibré et 5 Mpx en Net ; le mode Rapide active aussi un encodage à faible latence."
 }

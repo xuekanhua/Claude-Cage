@@ -1,5 +1,5 @@
 {
-"share.unmounted": "Galka la wadaago ee aasaasiga ah waa laga furay, mashiinka dalwaddu weli wuu socdaa. Kaydi shaqada, jooji deegaanka kadibna dib u bilow si loo dhejiyo; fadhiyada socda waa la jaraa. Markan si toos ah looma bilaabayo.",
+  "share.unmounted": "Galka la wadaago ee aasaasiga ah waa laga furay, mashiinka dalwaddu weli wuu socdaa. Kaydi shaqada, jooji deegaanka kadibna dib u bilow si loo dhejiyo; fadhiyada socda waa la jaraa. Markan si toos ah looma bilaabayo.",
   "browser.ssh.forward": "Ku xidhidda browser-ka way fashilantay: deegaanka waa lagu xidhay, laakiin qaybta browser-ku ma aqbalin gudbinta; waxa laga yaabaa inay weli bilaabanayso ama joogsatay. Sug ilaa deegaanku dhammeeyo bilaabashada, kadibna dib ugu xidh browser-ka; haddii ay sii socoto, dib u bilow deegaanka.",
   "browser.ssh.host_key": "Ku xidhidda browser-ka way fashilantay: xaqiijinta furaha martigeliyaha SSH ee deegaanka way fashilantay. Dib u hubi deegaanka gudaha Dejinta; haddii ay sii socoto, dhoofi xidhmada baadhista.",
   "browser.ssh.auth": "Ku xidhidda browser-ka way fashilantay: deegaanku wuu diiday aqoonsiga SSH. Dib u hubi deegaanka gudaha Dejinta ama dib u bilow; haddii ay sii socoto, dhoofi xidhmada baadhista.",
@@ -3750,5 +3750,10 @@
   "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}": "Dejinta waa la kaydiyay, laakiin xudunta wakiilka kuma xirmin kaarka bixitaanka ee la doortay. Gelitaanka dibadda wuu xiran yahay: {0}",
   "{0}（未启用）": "{0} (dansan)",
   "{0}（无 IPv4）": "{0} (IPv4 maqan)",
-  "{0}（不存在）": "{0} (ma jiro)"
+  "{0}（不存在）": "{0} (ma jiro)",
+  "显示预设": "Habka muuqaalka",
+  "极速（1x）": "Degdeg (1x)",
+  "均衡（1.5x）": "Dheellitiran (1.5x)",
+  "清晰（2x）": "Cad (2x)",
+  "均衡上限约 300 万像素，清晰上限约 500 万像素；极速档同时启用低延迟编码。": "Dheellitiran waxaa lagu xaddidaa qiyaastii 3M piksel, Cadna 5M piksel; Degdeg waxay kaloo furtaa hab-kodeyn daahid yar."
 }
