@@ -18,6 +18,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/tooladapter"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -694,26 +695,37 @@ func (s *Server) applyHostToolsConfig(ctx context.Context, guest Guest, token st
 	prefs := s.preferences
 	s.mu.Unlock()
 	if !prefs.HostTools {
-		return writeHostToolsConfig(ctx, guest, "", "remove")
+		return writeHostToolsConfigForRegistry(ctx, guest, s.toolRegistry(), "", "remove", false)
 	}
 	hostMode := !slices.Contains(hostPluginsOff(prefs), hostCommandsPlugin)
-	return writeHostToolsConfigMode(ctx, guest, token, "add", hostMode)
+	return writeHostToolsConfigForRegistry(ctx, guest, s.toolRegistry(), token, "add", hostMode)
 }
 
-// writeHostToolsConfig adds the entry to, or removes it from, each Claude
-// Code profile and the desktop app in the environment. The token travels on SSH stdin, never argv.
+// writeHostToolsConfig adds the entry to, or removes it from, every Built-in
+// Tool configuration surface declared by the default ToolAdapter registry. The
+// token travels on SSH stdin, never argv.
 func writeHostToolsConfig(ctx context.Context, guest Guest, token, action string) error {
 	return writeHostToolsConfigMode(ctx, guest, token, action, false)
 }
 
 func writeHostToolsConfigMode(ctx context.Context, guest Guest, token, action string, hostMode bool) error {
+	return writeHostToolsConfigForRegistry(ctx, guest, tooladapter.DefaultRegistry(), token, action, hostMode)
+}
+
+func writeHostToolsConfigForRegistry(ctx context.Context, guest Guest, reg *tooladapter.Registry, token, action string, hostMode bool) error {
+	if reg == nil {
+		reg = tooladapter.DefaultRegistry()
+	}
 	entry, err := json.Marshal(hostToolsEntry(token))
 	if err != nil {
 		return err
 	}
-	serverName := claudeToolAdapter().MCPSyncSpec().ManagedServerName
+	serverName := tooladapter.ManagedMCPServerName
+	if claude, ok := reg.ByID(tooladapter.ClaudeToolID); ok && claude.MCPSyncSpec().ManagedServerName != "" {
+		serverName = claude.MCPSyncSpec().ManagedServerName
+	}
 	// Repeated every minute for profiles created meanwhile.
-	_, stderr, err := guest.QuickInput(ctx, "exec python3 - "+serverName+" "+action, []byte(hostToolsConfigInputMode(entry, hostMode)), 64<<10)
+	_, stderr, err := guest.QuickInput(ctx, "exec python3 - "+serverName+" "+action, []byte(hostToolsConfigInputForRegistry(reg, entry, hostMode)), 64<<10)
 	if err != nil && strings.TrimSpace(stderr) != "" {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))
 	}
@@ -727,12 +739,21 @@ func hostToolsConfigInput(entry []byte) string {
 }
 
 func hostToolsConfigInputMode(entry []byte, hostMode bool) string {
+	return hostToolsConfigInputForRegistry(tooladapter.DefaultRegistry(), entry, hostMode)
+}
+
+func hostToolsConfigInputForRegistry(reg *tooladapter.Registry, entry []byte, hostMode bool) string {
+	if reg == nil {
+		reg = tooladapter.DefaultRegistry()
+	}
 	// A JSON string of ASCII is also a Python string literal.
 	literal, _ := json.Marshal(string(entry))
 	relay, _ := json.Marshal(hostToolsRelayScript)
+	targetsJSON, _ := json.Marshal(reg.ManagedMCPTargets())
+	targetsLiteral, _ := json.Marshal(string(targetsJSON))
 	mode := "False"
 	if hostMode {
 		mode = "True"
 	}
-	return "ENTRY = " + string(literal) + "\nRELAY = " + string(relay) + "\nHOST_MODE = " + mode + "\n" + hostToolsConfigScript
+	return "ENTRY = " + string(literal) + "\nRELAY = " + string(relay) + "\nTARGETS = " + string(targetsLiteral) + "\nHOST_MODE = " + mode + "\n" + hostToolsConfigScript
 }

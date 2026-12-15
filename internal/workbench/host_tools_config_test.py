@@ -569,6 +569,101 @@ class HostToolsConfigTests(unittest.TestCase):
         )
         self.assertFalse((self.home / ".config/mcp-relay").exists())
 
+    def test_configure_and_unconfigure_sync_claude_codex_and_antigravity_non_destructively(self):
+        codex_path = self.home / ".codex/config.toml"
+        codex_path.parent.mkdir(parents=True)
+        codex_path.write_text(
+            '# User Codex config\nmodel = "gpt-5.4"\n'
+            'notes = """\n[mcp_servers.computer]\n"""\n\n'
+            '[mcp_servers.user-custom]\nurl = "https://user-codex.example/"\n\n'
+            '# Profile comment\n[profiles.work]\nmodel = "o3"\n'
+        )
+        codex_path.chmod(0o640)
+
+        agy_path = self.home / ".gemini/antigravity/mcp_config.json"
+        agy_path.parent.mkdir(parents=True)
+        agy_path.write_text(json.dumps({"theme": "dark", "mcpServers": {"user-agy": {"type": "http", "url": "https://user-agy.example/"}}}))
+        agy_path.chmod(0o640)
+
+        config.configure(self.home, "computer", ENTRY, "# relay\n")
+
+        # Codex TOML synced non-destructively with preserved comments, mode, and profiles.
+        codex_text = codex_path.read_text()
+        self.assertIn("# User Codex config", codex_text)
+        self.assertIn("# Profile comment\n[profiles.work]", codex_text)
+        self.assertEqual(codex_path.stat().st_mode & 0o777, 0o640)
+        codex_doc = config._toml_loads(codex_text)
+        self.assertEqual(codex_doc["mcp_servers"]["user-custom"]["url"], "https://user-codex.example/")
+        self.assertEqual(codex_doc["mcp_servers"]["computer"]["url"], ENTRY["url"])
+        self.assertEqual(codex_doc["mcp_servers"]["computer"]["http_headers"], ENTRY["headers"])
+
+        # Antigravity JSON synced non-destructively.
+        agy_doc = json.loads(agy_path.read_text())
+        self.assertEqual(agy_doc["theme"], "dark")
+        self.assertEqual(agy_doc["mcpServers"]["user-agy"]["url"], "https://user-agy.example/")
+        self.assertEqual(agy_doc["mcpServers"]["computer"], ENTRY)
+        self.assertEqual(agy_path.stat().st_mode & 0o777, 0o640)
+
+        # Repeated sync is strictly idempotent (same inodes).
+        codex_ino = codex_path.stat().st_ino
+        agy_ino = agy_path.stat().st_ino
+        config.configure(self.home, "computer", ENTRY, "# relay\n")
+        self.assertEqual(codex_path.stat().st_ino, codex_ino)
+        self.assertEqual(agy_path.stat().st_ino, agy_ino)
+
+        # Token rotation updates all tools in place.
+        rotated = dict(ENTRY, headers={"Authorization": "Bearer rotated"})
+        config.configure(self.home, "computer", rotated, "# relay\n")
+        self.assertEqual(config._toml_loads(codex_path.read_text())["mcp_servers"]["computer"]["http_headers"]["Authorization"], "Bearer rotated")
+        self.assertEqual(json.loads(agy_path.read_text())["mcpServers"]["computer"]["headers"]["Authorization"], "Bearer rotated")
+
+        # Unconfigure removes ONLY managed entries and keeps user config + comments.
+        config.unconfigure(self.home, "computer", rotated)
+        codex_after = codex_path.read_text()
+        self.assertIn("# User Codex config", codex_after)
+        self.assertIn("# Profile comment\n[profiles.work]", codex_after)
+        codex_after_doc = config._toml_loads(codex_after)
+        self.assertNotIn("computer", codex_after_doc.get("mcp_servers", {}))
+        self.assertEqual(codex_after_doc["mcp_servers"]["user-custom"]["url"], "https://user-codex.example/")
+        agy_after_doc = json.loads(agy_path.read_text())
+        self.assertNotIn("computer", agy_after_doc.get("mcpServers", {}))
+        self.assertEqual(agy_after_doc["mcpServers"]["user-agy"]["url"], "https://user-agy.example/")
+
+    def test_codex_toml_protects_user_owned_same_name_malformed_and_inline_tables(self):
+        codex_path = self.home / ".codex/config.toml"
+        codex_path.parent.mkdir(parents=True)
+
+        # User-owned same-name entry is never overwritten or deleted.
+        own = '[mcp_servers.computer]\nurl = "https://my-own.example/"\n'
+        codex_path.write_text(own)
+        self.assertFalse(config.add_toml_server(codex_path, "computer", ENTRY, ours))
+        self.assertEqual(codex_path.read_text(), own)
+        self.assertFalse(config.remove_toml_server(codex_path, "computer", ours))
+        self.assertEqual(codex_path.read_text(), own)
+
+        # Malformed TOML is never clobbered.
+        broken = '[mcp_servers.broken\nurl = "unterminated'
+        codex_path.write_text(broken)
+        self.assertFalse(config.add_toml_server(codex_path, "computer", ENTRY, ours))
+        self.assertEqual(codex_path.read_text(), broken)
+        self.assertFalse(config.remove_toml_server(codex_path, "computer", ours))
+        self.assertEqual(codex_path.read_text(), broken)
+
+        # Cage-owned inline table under [mcp_servers] is replaced cleanly while keeping user siblings.
+        codex_path.write_text(
+            '[mcp_servers]\n'
+            'other = { url = "https://other.example/" }\n'
+            'computer = { url = "http://127.0.0.1:18962/", http_headers = { Authorization = "Bearer old" } }\n'
+        )
+        self.assertTrue(config.add_toml_server(codex_path, "computer", ENTRY, ours))
+        doc = config._toml_loads(codex_path.read_text())
+        self.assertEqual(doc["mcp_servers"]["other"]["url"], "https://other.example/")
+        self.assertEqual(doc["mcp_servers"]["computer"]["http_headers"]["Authorization"], "Bearer t")
+        self.assertTrue(config.remove_toml_server(codex_path, "computer", ours))
+        doc_after = config._toml_loads(codex_path.read_text())
+        self.assertNotIn("computer", doc_after.get("mcp_servers", {}))
+        self.assertEqual(doc_after["mcp_servers"]["other"]["url"], "https://other.example/")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -538,6 +538,9 @@ func (s *Server) changeDesktopApp(t desktopAppTarget, action string) error {
 }
 
 func (s *Server) runDesktopAppSession(ctx context.Context, t desktopAppTarget, action string) error {
+	if action == "start" {
+		s.syncHostToolsConfigNow(ctx)
+	}
 	if s.desktopAppOpRunner != nil {
 		return s.desktopAppOpRunner(ctx, t, action)
 	}

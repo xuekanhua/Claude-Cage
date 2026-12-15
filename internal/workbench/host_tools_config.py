@@ -1,13 +1,361 @@
-# Adds one MCP server to every Claude client of this user: Claude Code reads
-# it over HTTP, the desktop app starts a small relay program instead.
-# ENTRY and RELAY (JSON strings) are defined by the lines placed before this
-# script; the server's name is the first argument and "add" or "remove" the
-# second.
+# Synchronizes one managed MCP server across all Built-in Tools registered in
+# the ToolAdapter registry (Claude JSON, Codex TOML, Antigravity JSON): HTTP
+# targets receive the loopback MCP URL + headers, stdio-relay targets start a
+# small relay program instead.
+# ENTRY, RELAY, and TARGETS (JSON strings) are defined by the lines placed
+# before this script; the server's name is the first argument and "add" or
+# "remove" the second.
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # pragma: no cover - Python 3.11+ includes tomllib
+    tomllib = None
+
+
+class _FallbackTOMLDecodeError(ValueError):
+    pass
+
+
+_TOMLDecodeError = tomllib.TOMLDecodeError if tomllib is not None else _FallbackTOMLDecodeError
+
+
+def _fallback_parse_toml(text):
+    """Minimal strict TOML 1.0 parser used only on Python < 3.11 without tomllib."""
+    text = text.replace("\r\n", "\n")
+    length = len(text)
+    pos = 0
+
+    def skip_ws():
+        nonlocal pos
+        while pos < length and text[pos] in " \t":
+            pos += 1
+
+    def skip_ws_and_comments(allow_newlines=False):
+        nonlocal pos
+        while pos < length:
+            ch = text[pos]
+            if ch in " \t" or (allow_newlines and ch == "\n"):
+                pos += 1
+            elif ch == "#":
+                nl = text.find("\n", pos)
+                pos = length if nl < 0 else nl + (1 if allow_newlines else 0)
+            else:
+                break
+
+    def parse_basic_string(multiline=False):
+        nonlocal pos
+        delim = '"""' if multiline else '"'
+        pos += len(delim)
+        if multiline and pos < length and text[pos] == "\n":
+            pos += 1
+        out = []
+        while pos < length:
+            if multiline and text.startswith('"""', pos):
+                pos += 3
+                return "".join(out)
+            ch = text[pos]
+            if not multiline and ch == '"':
+                pos += 1
+                return "".join(out)
+            if not multiline and ch == "\n":
+                raise _FallbackTOMLDecodeError("unterminated basic string")
+            if ch == "\\":
+                pos += 1
+                if pos >= length:
+                    raise _FallbackTOMLDecodeError("unterminated escape")
+                esc = text[pos]
+                if multiline and esc in " \t\n":
+                    while pos < length and text[pos] in " \t\n":
+                        pos += 1
+                    continue
+                escapes = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+                if esc in escapes:
+                    out.append(escapes[esc])
+                    pos += 1
+                elif esc in ("u", "U"):
+                    size = 4 if esc == "u" else 8
+                    hex_digits = text[pos + 1 : pos + 1 + size]
+                    if len(hex_digits) != size:
+                        raise _FallbackTOMLDecodeError("invalid unicode escape")
+                    out.append(chr(int(hex_digits, 16)))
+                    pos += 1 + size
+                else:
+                    raise _FallbackTOMLDecodeError(f"invalid escape \\{esc}")
+            else:
+                out.append(ch)
+                pos += 1
+        raise _FallbackTOMLDecodeError("unterminated string")
+
+    def parse_literal_string(multiline=False):
+        nonlocal pos
+        delim = "'''" if multiline else "'"
+        pos += len(delim)
+        if multiline and pos < length and text[pos] == "\n":
+            pos += 1
+        end = text.find(delim, pos)
+        if end < 0 or (not multiline and "\n" in text[pos:end]):
+            raise _FallbackTOMLDecodeError("unterminated literal string")
+        value = text[pos:end]
+        pos = end + len(delim)
+        return value
+
+    def parse_key():
+        nonlocal pos
+        segments = []
+        while True:
+            skip_ws()
+            if pos >= length:
+                raise _FallbackTOMLDecodeError("unexpected EOF in key")
+            ch = text[pos]
+            if ch == '"':
+                segments.append(parse_basic_string(False))
+            elif ch == "'":
+                segments.append(parse_literal_string(False))
+            else:
+                start = pos
+                while pos < length and (text[pos].isalnum() or text[pos] in "_-"):
+                    pos += 1
+                if pos == start:
+                    raise _FallbackTOMLDecodeError(f"invalid key at {pos}")
+                segments.append(text[start:pos])
+            skip_ws()
+            if pos < length and text[pos] == ".":
+                pos += 1
+                continue
+            break
+        return segments
+
+    def parse_value():
+        nonlocal pos
+        skip_ws()
+        if pos >= length:
+            raise _FallbackTOMLDecodeError("expected value")
+        ch = text[pos]
+        if text.startswith('"""', pos):
+            return parse_basic_string(True)
+        if ch == '"':
+            return parse_basic_string(False)
+        if text.startswith("'''", pos):
+            return parse_literal_string(True)
+        if ch == "'":
+            return parse_literal_string(False)
+        if ch == "[":
+            pos += 1
+            items = []
+            while True:
+                skip_ws_and_comments(allow_newlines=True)
+                if pos >= length:
+                    raise _FallbackTOMLDecodeError("unterminated array")
+                if text[pos] == "]":
+                    pos += 1
+                    return items
+                items.append(parse_value())
+                skip_ws_and_comments(allow_newlines=True)
+                if pos < length and text[pos] == ",":
+                    pos += 1
+                    continue
+                if pos < length and text[pos] == "]":
+                    pos += 1
+                    return items
+                raise _FallbackTOMLDecodeError("expected ',' or ']' in array")
+        if ch == "{":
+            pos += 1
+            table = {}
+            while True:
+                skip_ws()
+                if pos >= length:
+                    raise _FallbackTOMLDecodeError("unterminated inline table")
+                if text[pos] == "}":
+                    pos += 1
+                    return table
+                kpath = parse_key()
+                skip_ws()
+                if pos >= length or text[pos] != "=":
+                    raise _FallbackTOMLDecodeError("expected '=' in inline table")
+                pos += 1
+                val = parse_value()
+                _set_nested(table, kpath, val)
+                skip_ws()
+                if pos < length and text[pos] == ",":
+                    pos += 1
+                    continue
+                if pos < length and text[pos] == "}":
+                    pos += 1
+                    return table
+                raise _FallbackTOMLDecodeError("expected ',' or '}' in inline table")
+        start = pos
+        while pos < length and text[pos] not in " \t\n#,]}" :
+            pos += 1
+        token = text[start:pos]
+        if not token:
+            raise _FallbackTOMLDecodeError("empty value")
+        if token == "true":
+            return True
+        if token == "false":
+            return False
+        cleaned = token.replace("_", "")
+        try:
+            return int(cleaned, 0)
+        except ValueError:
+            pass
+        try:
+            return float(cleaned)
+        except ValueError:
+            pass
+        if re.match(r"^\d{4}-\d{2}-\d{2}([Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})?)?$", token):
+            return token
+        raise _FallbackTOMLDecodeError(f"invalid value {token!r}")
+
+    def _set_nested(container, kpath, val):
+        cur = container
+        for seg in kpath[:-1]:
+            nxt = cur.get(seg)
+            if nxt is None:
+                nxt = {}
+                cur[seg] = nxt
+            elif not isinstance(nxt, dict):
+                raise _FallbackTOMLDecodeError(f"key conflict at {seg}")
+            cur = nxt
+        if kpath[-1] in cur:
+            raise _FallbackTOMLDecodeError(f"duplicate key {kpath[-1]}")
+        cur[kpath[-1]] = val
+
+    root = {}
+    current = root
+    inline_tables = set()
+
+    def ensure_table(path, is_array=False):
+        cur = root
+        prefix = ()
+        for seg in path[:-1]:
+            prefix = prefix + (seg,)
+            if prefix in inline_tables:
+                raise _FallbackTOMLDecodeError(f"cannot extend inline table {prefix}")
+            nxt = cur.get(seg)
+            if nxt is None:
+                nxt = {}
+                cur[seg] = nxt
+            elif isinstance(nxt, list):
+                nxt = nxt[-1]
+            elif not isinstance(nxt, dict):
+                raise _FallbackTOMLDecodeError(f"key conflict at {seg}")
+            cur = nxt
+        last = path[-1]
+        full = prefix + (last,)
+        if full in inline_tables:
+            raise _FallbackTOMLDecodeError(f"cannot extend inline table {full}")
+        if is_array:
+            arr = cur.get(last)
+            if arr is None:
+                arr = []
+                cur[last] = arr
+            elif not isinstance(arr, list):
+                raise _FallbackTOMLDecodeError(f"array table conflict at {last}")
+            entry = {}
+            arr.append(entry)
+            return entry
+        nxt = cur.get(last)
+        if nxt is None:
+            nxt = {}
+            cur[last] = nxt
+        elif not isinstance(nxt, dict):
+            raise _FallbackTOMLDecodeError(f"table conflict at {last}")
+        return nxt
+
+    current_prefix = ()
+    while pos < length:
+        skip_ws_and_comments(allow_newlines=True)
+        if pos >= length:
+            break
+        if text[pos] == "[":
+            is_array = text.startswith("[[", pos)
+            pos += 2 if is_array else 1
+            kpath = parse_key()
+            skip_ws()
+            closing = "]]" if is_array else "]"
+            if not text.startswith(closing, pos):
+                raise _FallbackTOMLDecodeError("unclosed table header")
+            pos += len(closing)
+            skip_ws()
+            if pos < length and text[pos] == "#":
+                nl = text.find("\n", pos)
+                pos = length if nl < 0 else nl
+            if pos < length and text[pos] != "\n":
+                raise _FallbackTOMLDecodeError("unexpected trailing tokens after table header")
+            current = ensure_table(kpath, is_array=is_array)
+            current_prefix = tuple(kpath)
+        else:
+            kpath = parse_key()
+            skip_ws()
+            if pos >= length or text[pos] != "=":
+                raise _FallbackTOMLDecodeError("expected '='")
+            pos += 1
+            val = parse_value()
+            if isinstance(val, dict):
+                inline_tables.add(current_prefix + tuple(kpath))
+            _set_nested(current, kpath, val)
+            skip_ws()
+            if pos < length and text[pos] == "#":
+                nl = text.find("\n", pos)
+                pos = length if nl < 0 else nl
+            if pos < length and text[pos] != "\n":
+                raise _FallbackTOMLDecodeError("unexpected trailing tokens after assignment")
+    return root
+
+
+def _toml_loads(text):
+    if tomllib is not None:
+        return tomllib.loads(text)
+    return _fallback_parse_toml(text)
+
+
+DEFAULT_TARGETS = [
+    {
+        "tool_id": "claude",
+        "name": "claude-code-cli",
+        "format": "json",
+        "relative_path": ".claude.json",
+        "profile_globs": [
+            ".local/share/workbench/claude-accounts/*/config/.claude.json",
+            ".local/share/desktop-profiles/*/code/.claude.json",
+        ],
+        "transport": "http",
+        "root_key": "mcpServers",
+    },
+    {
+        "tool_id": "claude",
+        "name": "claude-desktop",
+        "format": "json",
+        "relative_path": ".config/Claude/claude_desktop_config.json",
+        "profile_globs": [
+            ".local/share/desktop-profiles/*/data/claude_desktop_config.json",
+        ],
+        "transport": "stdio-relay",
+        "root_key": "mcpServers",
+    },
+    {
+        "tool_id": "codex",
+        "name": "codex-cli",
+        "format": "toml",
+        "relative_path": ".codex/config.toml",
+        "transport": "http",
+        "root_key": "mcp_servers",
+    },
+    {
+        "tool_id": "antigravity",
+        "name": "antigravity-cli",
+        "format": "json",
+        "relative_path": ".gemini/antigravity/mcp_config.json",
+        "transport": "http",
+        "root_key": "mcpServers",
+    },
+]
 
 
 def data_root(home):
@@ -70,8 +418,8 @@ def write_private(path, text, mode=0o600, *, original=None):
     return True
 
 
-def add_server(path, name, entry, ours):
-    """Adds the entry to a client's configuration; returns whether it wrote.
+def add_server(path, name, entry, ours, root_key="mcpServers"):
+    """Adds the entry to a client's JSON configuration; returns whether it wrote.
 
     ours tells whether an existing entry of this name is one written here, as
     opposed to the user's own server, which is kept.
@@ -80,36 +428,399 @@ def add_server(path, name, entry, ours):
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = {}
-    except ValueError:
+    except (ValueError, UnicodeDecodeError):
         # The client may be part-way through rewriting it; the next start retries.
         return False
     if not isinstance(data, dict):
         return False
-    servers = data.get("mcpServers")
-    if not isinstance(servers, dict):
+    raw_servers = data.get(root_key)
+    if raw_servers is None:
         servers = {}
+    elif isinstance(raw_servers, dict):
+        servers = dict(raw_servers)
+    else:
+        return False
     current = servers.get(name)
     if current == entry or (current is not None and not ours(current)):
         return False
     servers[name] = entry
-    data["mcpServers"] = servers
+    data[root_key] = servers
     mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
     return write_private(path, json.dumps(data, indent=2), mode)
 
 
-def remove_server(path, name, ours):
-    """Removes the entry written here from a client's configuration."""
+def remove_server(path, name, ours, root_key="mcpServers"):
+    """Removes the entry written here from a client's JSON configuration."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError, UnicodeDecodeError):
         return False
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
-    if not isinstance(servers, dict) or name not in servers or not ours(servers[name]):
+    if not isinstance(data, dict):
         return False
+    raw_servers = data.get(root_key)
+    if not isinstance(raw_servers, dict) or name not in raw_servers or not ours(raw_servers[name]):
+        return False
+    servers = dict(raw_servers)
     del servers[name]
     if not servers:
-        del data["mcpServers"]
+        del data[root_key]
+    else:
+        data[root_key] = servers
     return write_private(path, json.dumps(data, indent=2), path.stat().st_mode & 0o777)
+
+
+_TOML_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _format_toml_key(key):
+    if _TOML_BARE_KEY.match(key):
+        return key
+    return json.dumps(key)
+
+
+def build_toml_server_object(entry):
+    if entry.get("type") == "stdio" or (not entry.get("url") and entry.get("command")):
+        obj = {"command": entry["command"]}
+        if entry.get("args"):
+            obj["args"] = list(entry["args"])
+        return obj
+    obj = {"url": entry["url"]}
+    headers = entry.get("headers")
+    if isinstance(headers, dict) and headers:
+        obj["http_headers"] = dict(headers)
+    return obj
+
+
+def render_toml_server_section(root_key, name, entry):
+    section = _format_toml_key(root_key) + "." + _format_toml_key(name)
+    lines = [f"[{section}]"]
+    if entry.get("type") == "stdio" or (not entry.get("url") and entry.get("command")):
+        lines.append(f"command = {json.dumps(entry['command'])}")
+        if entry.get("args"):
+            args = ", ".join(json.dumps(a) for a in entry["args"])
+            lines.append(f"args = [{args}]")
+        return "\n".join(lines) + "\n"
+    lines.append(f"url = {json.dumps(entry['url'])}")
+    headers = entry.get("headers")
+    if isinstance(headers, dict) and headers:
+        lines.append("")
+        lines.append(f"[{section}.http_headers]")
+        for key in sorted(headers):
+            lines.append(f"{_format_toml_key(key)} = {json.dumps(headers[key])}")
+    return "\n".join(lines) + "\n"
+
+
+def _parse_toml_key_path(inner):
+    inner = inner.strip()
+    if not inner:
+        return None
+    segments = []
+    while inner:
+        inner = inner.lstrip()
+        if not inner:
+            break
+        if inner[0] == '"':
+            end = 1
+            esc = False
+            while end < len(inner):
+                if esc:
+                    esc = False
+                elif inner[end] == "\\":
+                    esc = True
+                elif inner[end] == '"':
+                    break
+                end += 1
+            if end >= len(inner):
+                return None
+            try:
+                segments.append(json.loads(inner[: end + 1]))
+            except ValueError:
+                return None
+            inner = inner[end + 1 :].lstrip()
+        elif inner[0] == "'":
+            end = inner.find("'", 1)
+            if end < 0:
+                return None
+            segments.append(inner[1:end])
+            inner = inner[end + 1 :].lstrip()
+        else:
+            dot = inner.find(".")
+            if dot < 0:
+                raw = inner.strip()
+                inner = ""
+            else:
+                raw = inner[:dot].strip()
+                inner = inner[dot:].lstrip()
+            if not raw:
+                return None
+            segments.append(raw)
+        if inner.startswith("."):
+            inner = inner[1:].lstrip()
+            if not inner:
+                return None
+        elif inner:
+            return None
+    return segments
+
+
+def _parse_toml_table_header(line):
+    trimmed = line.strip()
+    if not trimmed.startswith("[") or trimmed.startswith("[["):
+        return None
+    in_double = False
+    in_single = False
+    escaped = False
+    close_idx = -1
+    for idx in range(1, len(trimmed)):
+        ch = trimmed[idx]
+        if escaped:
+            escaped = False
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+            continue
+        if ch == '"':
+            in_double = True
+        elif ch == "'":
+            in_single = True
+        elif ch == "]":
+            close_idx = idx
+            break
+    if close_idx < 0:
+        return None
+    rest = trimmed[close_idx + 1 :].strip()
+    if rest and not rest.startswith("#"):
+        return None
+    return _parse_toml_key_path(trimmed[1:close_idx])
+
+
+def _parse_toml_assignment_key(line):
+    trimmed = line.strip()
+    if not trimmed or trimmed.startswith("#") or trimmed.startswith("["):
+        return None
+    in_double = False
+    in_single = False
+    escaped = False
+    eq_idx = -1
+    for idx, ch in enumerate(trimmed):
+        if escaped:
+            escaped = False
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+            continue
+        if ch == '"':
+            in_double = True
+        elif ch == "'":
+            in_single = True
+        elif ch == "=":
+            eq_idx = idx
+            break
+    if eq_idx <= 0:
+        return None
+    return _parse_toml_key_path(trimmed[:eq_idx])
+
+
+def _advance_toml_multiline(line, active):
+    idx = 0
+    length = len(line)
+    while idx < length:
+        if active:
+            if active == '"""' and line[idx] == "\\":
+                idx += 2
+                continue
+            if line.startswith(active, idx):
+                active = ""
+                idx += 3
+                continue
+            idx += 1
+            continue
+        ch = line[idx]
+        if ch == "#":
+            return ""
+        if ch == '"':
+            if line.startswith('"""', idx):
+                active = '"""'
+                idx += 3
+                continue
+            idx += 1
+            while idx < length:
+                if line[idx] == "\\":
+                    idx += 2
+                    continue
+                if line[idx] == '"':
+                    idx += 1
+                    break
+                idx += 1
+        elif ch == "'":
+            if line.startswith("'''", idx):
+                active = "'''"
+                idx += 3
+                continue
+            idx += 1
+            while idx < length and line[idx] != "'":
+                idx += 1
+            if idx < length:
+                idx += 1
+        else:
+            idx += 1
+    return active
+
+
+def strip_toml_server_sections(existing, root_key, name):
+    lines = existing.replace("\r\n", "\n").split("\n")
+    kept = []
+    pending = []
+    current_table = []
+    skipping = False
+    multiline = ""
+
+    for line in lines:
+        if multiline:
+            if not skipping:
+                kept.append(line)
+            multiline = _advance_toml_multiline(line, multiline)
+            continue
+        trimmed = line.strip()
+        is_array_header = trimmed.startswith("[[")
+        segs = None if is_array_header else _parse_toml_table_header(line)
+        if is_array_header or segs:
+            next_skipping = bool(not is_array_header and segs and len(segs) >= 2 and segs[0] == root_key and segs[1] == name)
+            if skipping and not next_skipping and pending:
+                kept.extend(pending)
+            pending = []
+            skipping = next_skipping
+            current_table = [] if is_array_header else list(segs)
+            if not skipping:
+                kept.append(line)
+            continue
+        if skipping:
+            if not trimmed or trimmed.startswith("#"):
+                pending.append(line)
+            else:
+                pending = []
+            multiline = _advance_toml_multiline(line, "")
+            continue
+        key_path = _parse_toml_assignment_key(line)
+        if key_path:
+            full_path = current_table + key_path
+            if len(full_path) >= 2 and full_path[0] == root_key and full_path[1] == name:
+                multiline = _advance_toml_multiline(line, "")
+                continue
+        kept.append(line)
+        multiline = _advance_toml_multiline(line, "")
+
+    result = "\n".join(kept).rstrip("\n")
+    return result + "\n" if result else ""
+
+
+def add_toml_server(path, name, entry, ours, root_key="mcp_servers"):
+    """Non-destructively merges a managed MCP entry into a TOML config file."""
+    try:
+        existing = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        existing = ""
+    except UnicodeDecodeError:
+        return False
+    try:
+        doc = _toml_loads(existing) if existing.strip() else {}
+    except _TOMLDecodeError:
+        return False
+    if not isinstance(doc, dict):
+        return False
+    raw_servers = doc.get(root_key)
+    if raw_servers is None:
+        servers = {}
+    elif isinstance(raw_servers, dict):
+        servers = raw_servers
+    else:
+        return False
+    desired = build_toml_server_object(entry)
+    current = servers.get(name)
+    if current == desired or (current is not None and not ours(current)):
+        return False
+    base = strip_toml_server_sections(existing, root_key, name)
+    section = render_toml_server_section(root_key, name, entry)
+    out = section if not base else base + "\n" + section
+    try:
+        _toml_loads(out)
+    except _TOMLDecodeError:
+        return False
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
+    return write_private(path, out, mode)
+
+
+def remove_toml_server(path, name, ours, root_key="mcp_servers"):
+    """Non-destructively removes a Cage-owned MCP entry from a TOML config file."""
+    try:
+        existing = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        return False
+    if not existing.strip():
+        return False
+    try:
+        doc = _toml_loads(existing)
+    except _TOMLDecodeError:
+        return False
+    if not isinstance(doc, dict):
+        return False
+    servers = doc.get(root_key)
+    if not isinstance(servers, dict) or name not in servers or not ours(servers[name]):
+        return False
+    out = strip_toml_server_sections(existing, root_key, name)
+    try:
+        parsed = _toml_loads(out) if out.strip() else {}
+    except _TOMLDecodeError:
+        return False
+    if isinstance(parsed.get(root_key), dict) and name in parsed[root_key]:
+        return False
+    return write_private(path, out, path.stat().st_mode & 0o777)
+
+
+def resolve_target_paths(home, target):
+    """Expands a ToolAdapter ManagedMCPTarget into concrete guest file paths."""
+    paths = []
+    seen = set()
+
+    def add_path(p):
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            paths.append(p)
+
+    transport = target.get("transport", "http")
+    rel = target.get("relative_path", "")
+    if rel:
+        primary = home / rel
+        if transport != "stdio-relay" or primary.parent.is_dir():
+            add_path(primary)
+
+    root = data_root(home)
+    use_former = root.name == "cage"
+    for pattern in target.get("profile_globs") or ():
+        if use_former and pattern.startswith(".local/share/workbench/"):
+            pattern = ".local/share/cage/" + pattern[len(".local/share/workbench/"):]
+        parent_glob, sep, filename = pattern.rpartition("/")
+        if not sep or not filename:
+            continue
+        for directory in sorted(home.glob(parent_glob)):
+            if directory.is_dir():
+                add_path(directory / filename)
+    return paths
 
 
 def relay_files(home, name):
@@ -470,29 +1181,75 @@ def cleanup_legacy_settings(home):
         return False
 
 
-def configure(home, name, entry, relay, host_mode=False):
-    for file in profile_files(home):
-        add_server(file, name, entry, lambda current: isinstance(current, dict) and current.get("url") == entry["url"])
-    desktops = desktop_config_dirs(home)
+def configure(home, name, entry, relay, host_mode=False, targets=None):
+    active_targets = DEFAULT_TARGETS if targets is None else targets
+    http_ours = lambda current: isinstance(current, dict) and current.get("url") == entry["url"]
     program, endpoint = relay_files(home, name)
     local = {"command": "/usr/bin/python3", "args": [str(program), str(endpoint)]}
-    if desktops:
-        write_private(program, relay)
-        write_private(endpoint, json.dumps({"url": entry["url"], "headers": entry.get("headers", {})}))
-        for desktop in desktops:
-            add_server(desktop / "claude_desktop_config.json", name, local, lambda current: isinstance(current, dict) and current.get("args") == local["args"])
+    relay_ours = lambda current: isinstance(current, dict) and current.get("args") == local["args"]
+    relay_written = False
+
+    for target in active_targets:
+        target_name = target.get("server_name") or name
+        fmt = target.get("format", "json")
+        transport = target.get("transport", "http")
+        root_key = target.get("root_key") or ("mcp_servers" if fmt == "toml" else "mcpServers")
+        paths = resolve_target_paths(home, target)
+        if transport == "stdio-relay":
+            if not paths:
+                continue
+            if not relay_written:
+                write_private(program, relay)
+                write_private(endpoint, json.dumps({"url": entry["url"], "headers": entry.get("headers", {})}))
+                relay_written = True
+            for file in paths:
+                if fmt == "toml":
+                    add_toml_server(file, target_name, local, relay_ours, root_key=root_key)
+                else:
+                    add_server(file, target_name, local, relay_ours, root_key=root_key)
+        else:
+            for file in paths:
+                if fmt == "toml":
+                    add_toml_server(file, target_name, entry, http_ours, root_key=root_key)
+                else:
+                    add_server(file, target_name, entry, http_ours, root_key=root_key)
     sync_host_mode(home, name, entry, host_mode, local)
 
 
-def unconfigure(home, name, entry):
+def unconfigure(home, name, entry, targets=None):
     """Takes back what configure wrote, leaving the user's own servers."""
-    for file in profile_files(home):
-        remove_server(file, name, lambda current: isinstance(current, dict) and current.get("url") == entry["url"])
-    restored = sync_host_mode(home, name, entry, False)
+    active_targets = DEFAULT_TARGETS if targets is None else targets
+    http_ours = lambda current: isinstance(current, dict) and current.get("url") == entry["url"]
     program, endpoint = relay_files(home, name)
     args = [str(program), str(endpoint)]
-    for desktop in desktop_config_dirs(home):
-        remove_server(desktop / "claude_desktop_config.json", name, lambda current: isinstance(current, dict) and current.get("args") == args)
+    relay_ours = lambda current: isinstance(current, dict) and current.get("args") == args
+
+    for target in active_targets:
+        if target.get("transport", "http") == "stdio-relay":
+            continue
+        target_name = target.get("server_name") or name
+        fmt = target.get("format", "json")
+        root_key = target.get("root_key") or ("mcp_servers" if fmt == "toml" else "mcpServers")
+        for file in resolve_target_paths(home, target):
+            if fmt == "toml":
+                remove_toml_server(file, target_name, http_ours, root_key=root_key)
+            else:
+                remove_server(file, target_name, http_ours, root_key=root_key)
+
+    restored = sync_host_mode(home, name, entry, False)
+
+    for target in active_targets:
+        if target.get("transport", "http") != "stdio-relay":
+            continue
+        target_name = target.get("server_name") or name
+        fmt = target.get("format", "json")
+        root_key = target.get("root_key") or ("mcp_servers" if fmt == "toml" else "mcpServers")
+        for file in resolve_target_paths(home, target):
+            if fmt == "toml":
+                remove_toml_server(file, target_name, relay_ours, root_key=root_key)
+            else:
+                remove_server(file, target_name, relay_ours, root_key=root_key)
+
     # The endpoint file holds the token; the relay program has no other user.
     for file in (endpoint, program):
         try:
@@ -509,7 +1266,9 @@ def unconfigure(home, name, entry):
 
 
 if __name__ == "__main__":
+    _targets_raw = globals().get("TARGETS")
+    _targets = json.loads(_targets_raw) if _targets_raw else None
     if sys.argv[2] == "remove":
-        unconfigure(Path.home(), sys.argv[1], json.loads(ENTRY))  # noqa: F821
+        unconfigure(Path.home(), sys.argv[1], json.loads(ENTRY), targets=_targets)  # noqa: F821
     else:
-        configure(Path.home(), sys.argv[1], json.loads(ENTRY), RELAY, bool(globals().get("HOST_MODE", False)))  # noqa: F821
+        configure(Path.home(), sys.argv[1], json.loads(ENTRY), RELAY, bool(globals().get("HOST_MODE", False)), targets=_targets)  # noqa: F821
