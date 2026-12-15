@@ -132,3 +132,102 @@ func TestAudioMuteDisconnectKillsCaptureImmediatelyWhileSilent(t *testing.T) {
 		t.Fatal("muting while silent did not immediately cancel guest audio capture")
 	}
 }
+
+// TestAudioStdinHelperProcess is a subprocess helper used by TestAudioKeepsStdinOpenDuringStreamAndClosesOnMute.
+func TestAudioStdinHelperProcess(t *testing.T) {
+	if os.Getenv("CAGE_AUDIO_STDIN_HELPER") != "1" {
+		return
+	}
+	markerPath := os.Getenv("CAGE_AUDIO_STDIN_MARKER")
+	eofCh := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		close(eofCh)
+	}()
+
+	// Verify stdin does NOT hit immediate EOF (as happens with /dev/null over ssh -T).
+	select {
+	case <-eofCh:
+		_ = os.WriteFile(markerPath, []byte("early-eof"), 0600)
+		os.Exit(2)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// Emit one full 20ms stereo PCM frame while stdin remains open.
+	packet := bytes.Repeat([]byte{1, 2, 3, 4}, 960)
+	_, _ = os.Stdout.Write(packet)
+
+	// Now wait for host mute/cancel to close stdin cleanly.
+	select {
+	case <-eofCh:
+		_ = os.WriteFile(markerPath, []byte("closed-on-teardown"), 0600)
+		os.Exit(0)
+	case <-time.After(3 * time.Second):
+		_ = os.WriteFile(markerPath, []byte("stdin-never-closed"), 0600)
+		os.Exit(3)
+	}
+}
+
+func TestAudioKeepsStdinOpenDuringStreamAndClosesOnMute(t *testing.T) {
+	s := testServer(t)
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), cage.EnvironmentRecord{Directory: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	dir := s.instanceDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(filepath.Join(dir, "cage-running.json"), map[string]int{"pid": os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+
+	markerPath := filepath.Join(t.TempDir(), "stdin-marker")
+	s.audioStartCommand = func(ctx context.Context, _ string) *exec.Cmd {
+		// Use exec.Command (without immediate SIGKILL on ctx cancel) so the helper
+		// can observe stdin EOF directly when audio.go tears down the stream.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAudioStdinHelperProcess$")
+		cmd.Env = append(os.Environ(),
+			"CAGE_AUDIO_STDIN_HELPER=1",
+			"CAGE_AUDIO_STDIN_MARKER="+markerPath,
+		)
+		return cmd
+	}
+
+	server := httptest.NewServer(s.handler())
+	defer server.Close()
+	s.origin = server.URL
+
+	ws, _, err := websocket.DefaultDialer.Dial(
+		"ws"+strings.TrimPrefix(server.URL, "http")+"/api/audio?silence=compact",
+		http.Header{"Origin": {server.URL}, "Cookie": {s.cookieName() + "=" + s.session}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, header, err := ws.ReadMessage()
+	if err != nil || !strings.Contains(string(header), `"sample_rate":48000`) {
+		t.Fatalf("missing audio format header: %q %v", header, err)
+	}
+	kind, data, err := ws.ReadMessage()
+	wantPacket := bytes.Repeat([]byte{1, 2, 3, 4}, 960)
+	if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(data, wantPacket) {
+		marker, _ := os.ReadFile(markerPath)
+		t.Fatalf("did not receive PCM while stdin open: err=%v kind=%d len=%d marker=%q", err, kind, len(data), marker)
+	}
+
+	// Closing the WebSocket (mute) must close stdin on the capture command promptly.
+	_ = ws.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, readErr := os.ReadFile(markerPath); readErr == nil {
+			if string(b) != "closed-on-teardown" {
+				t.Fatalf("unexpected stdin lifecycle marker: %q", string(b))
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("audio capture command did not observe stdin EOF after mute/teardown")
+}

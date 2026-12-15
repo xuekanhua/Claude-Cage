@@ -3,12 +3,15 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -293,5 +296,176 @@ Host new-box
 	}
 	if len(st.MissingKeys) != 0 {
 		t.Fatalf("expected missing keys cleared after placing prod_key, got %+v", st.MissingKeys)
+	}
+}
+
+func TestWorkbenchSSHBridge_SyncEndpointManagesKeysDirAndWatcherLifecycle(t *testing.T) {
+	s := testServer(t)
+	t.Cleanup(func() { s.closeHostSSHBridge() })
+
+	guest := newLocalGuest(t)
+	hostSSHDir := filepath.Join(t.TempDir(), "host-ssh")
+	if err := os.MkdirAll(hostSSHDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hostConfig := filepath.Join(hostSSHDir, "config")
+	if err := os.WriteFile(hostConfig, []byte("Host prod\n  HostName 10.20.30.40\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	s.ready = true
+	s.sshBridge.hostConfigPath = hostConfig
+	s.sshBridge.guestOverride = guest
+	s.sshBridge.noTunnel = true
+
+	// Enable via POST /api/ssh-bridge/sync must create keysDir and start watcher.
+	w := request(s, "POST", "/api/ssh-bridge/sync", s.origin, `{"enabled":true,"approved_aliases":["prod"]}`, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/ssh-bridge/sync enable = %d body=%s", w.Code, w.Body.String())
+	}
+	if info, err := os.Stat(sshbridge.KeysDir(s.profile)); err != nil || !info.IsDir() {
+		t.Fatalf("POST /api/ssh-bridge/sync enable did not create keys dir: err=%v", err)
+	}
+	s.sshBridge.mu.Lock()
+	watcherRunning := s.sshBridge.watcher != nil
+	s.sshBridge.mu.Unlock()
+	if !watcherRunning {
+		t.Fatal("POST /api/ssh-bridge/sync enable did not start ssh-bridge watcher")
+	}
+
+	// Disable via POST /api/ssh-bridge/sync must stop watcher.
+	w = request(s, "POST", "/api/ssh-bridge/sync", s.origin, `{"enabled":false}`, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/ssh-bridge/sync disable = %d body=%s", w.Code, w.Body.String())
+	}
+	s.sshBridge.mu.Lock()
+	watcherStillRunning := s.sshBridge.watcher != nil
+	s.sshBridge.mu.Unlock()
+	if watcherStillRunning {
+		t.Fatal("POST /api/ssh-bridge/sync disable did not close ssh-bridge watcher")
+	}
+}
+
+func TestWorkbenchSSHBridge_ConcurrentApplyAndCloseNeverLeaksOrResurrectsTunnel(t *testing.T) {
+	s := testServer(t)
+	t.Cleanup(func() { s.closeHostSSHBridge() })
+
+	guest := newLocalGuest(t)
+	hostSSHDir := filepath.Join(t.TempDir(), "host-ssh")
+	if err := os.MkdirAll(hostSSHDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hostConfig := filepath.Join(hostSSHDir, "config")
+	if err := os.WriteFile(hostConfig, []byte("Host prod\n  HostName 10.20.30.40\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var activeTunnels atomic.Int32
+	var startedTunnels atomic.Int32
+	tunnelStarting := make(chan struct{}, 8)
+	releaseTunnelStart := make(chan struct{})
+
+	s.ready = true
+	s.sshBridge.hostConfigPath = hostConfig
+	s.sshBridge.guestOverride = guest
+	s.sshBridge.startTunnelFn = func(_ bool, _, _ string) (context.CancelFunc, chan struct{}, error) {
+		select {
+		case tunnelStarting <- struct{}{}:
+		default:
+		}
+		<-releaseTunnelStart
+		startedTunnels.Add(1)
+		activeTunnels.Add(1)
+		done := make(chan struct{})
+		var once sync.Once
+		cancel := func() {
+			once.Do(func() {
+				activeTunnels.Add(-1)
+				close(done)
+			})
+		}
+		return cancel, done, nil
+	}
+
+	// 1. Race two concurrent enables/syncs while startTunnelFn blocks: must serialize
+	// and end with at most 1 live tunnel (zero orphaned tunnels).
+	if err := sshbridge.SaveConfig(s.profile, sshbridge.Config{Enabled: true, ApprovedAliases: []string{"prod"}}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = s.applyHostSSHBridge(t.Context(), false)
+	}()
+	<-tunnelStarting
+	go func() {
+		defer wg.Done()
+		_ = s.applyHostSSHBridge(t.Context(), false)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(releaseTunnelStart)
+	wg.Wait()
+
+	if got := activeTunnels.Load(); got != 1 {
+		t.Fatalf("after concurrent applyHostSSHBridge, activeTunnels = %d, want 1 (started=%d)", got, startedTunnels.Load())
+	}
+
+	// 2. Race an in-flight enable with closeHostSSHBridge(): tunnel must NEVER resurrect.
+	releaseTunnelStart2 := make(chan struct{})
+	tunnelStarting2 := make(chan struct{}, 4)
+	s.sshBridge.mu.Lock()
+	s.sshBridge.startTunnelFn = func(_ bool, _, _ string) (context.CancelFunc, chan struct{}, error) {
+		select {
+		case tunnelStarting2 <- struct{}{}:
+		default:
+		}
+		<-releaseTunnelStart2
+		activeTunnels.Add(1)
+		done := make(chan struct{})
+		var once sync.Once
+		cancel := func() {
+			once.Do(func() {
+				activeTunnels.Add(-1)
+				close(done)
+			})
+		}
+		return cancel, done, nil
+	}
+	s.sshBridge.mu.Unlock()
+
+	// Tear down current tunnel first so next apply starts a new one.
+	s.closeHostSSHBridge()
+	if got := activeTunnels.Load(); got != 0 {
+		t.Fatalf("closeHostSSHBridge left activeTunnels = %d", got)
+	}
+
+	applyDone := make(chan struct{})
+	go func() {
+		defer close(applyDone)
+		_ = s.applyHostSSHBridge(t.Context(), false)
+	}()
+	<-tunnelStarting2
+
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		s.closeHostSSHBridge()
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(releaseTunnelStart2)
+
+	<-applyDone
+	<-closeDone
+
+	if got := activeTunnels.Load(); got != 0 {
+		t.Fatalf("closeHostSSHBridge raced with in-flight apply and resurrected tunnel: activeTunnels = %d", got)
+	}
+	s.sshBridge.mu.Lock()
+	leakedRelay := s.sshBridge.relay != nil
+	leakedTunnel := s.sshBridge.tunnelCancel != nil
+	s.sshBridge.mu.Unlock()
+	if leakedRelay || leakedTunnel {
+		t.Fatalf("state leaked after closeHostSSHBridge: relay=%v tunnel=%v", leakedRelay, leakedTunnel)
 	}
 }

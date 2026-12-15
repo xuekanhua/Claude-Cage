@@ -130,7 +130,7 @@ func TestGuestToolsInstallAgyVerifiesManifestOriginAndSHA512(t *testing.T) {
 	binary := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.31; exit 0; fi\necho agy-ok\n"
 	archive, sum := agyArchive(t, "antigravity", binary)
 
-	for _, mode := range []string{"valid", "bad-origin", "bad-sha512"} {
+	for _, mode := range []string{"valid", "bad-origin", "bad-sha512", "path-traversal", "encoded-traversal", "mixed-encoded-traversal"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			binDir := filepath.Join(dir, "stubs")
@@ -169,6 +169,15 @@ func TestGuestToolsInstallAgyVerifiesManifestOriginAndSHA512(t *testing.T) {
 			}
 			if mode == "bad-sha512" {
 				manifestSum = strings.Repeat("0", 128)
+			}
+			if mode == "path-traversal" {
+				manifestURL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/../../other-bucket/cli_linux_arm64.tar.gz"
+			}
+			if mode == "encoded-traversal" {
+				manifestURL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/%2e%2e/other-bucket/cli_linux_arm64.tar.gz"
+			}
+			if mode == "mixed-encoded-traversal" {
+				manifestURL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/%2E./other-bucket/cli_linux_arm64.tar.gz"
 			}
 			manifestJSON := fmt.Sprintf(`{"version":"1.5.31","url":%q,"sha512":%q}`, manifestURL, manifestSum)
 			if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifestJSON), 0600); err != nil {

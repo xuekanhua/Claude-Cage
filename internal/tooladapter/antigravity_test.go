@@ -154,4 +154,29 @@ func TestAntigravityAdapterCLIAnalysisEdgeCases(t *testing.T) {
 	if !logout.ChangesAuth || !logout.IsGlobal || !logout.IsSubcommand {
 		t.Fatalf("agy logout analysis = %+v", logout)
 	}
+
+	// Print/prompt values matching subcommand names must NOT be classified as subcommands
+	// (would otherwise bypass fail-closed egress checks or skip cwd mounting).
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"short -p help", []string{"-p", "help"}},
+		{"short -p login", []string{"-p", "login"}},
+		{"long --prompt help", []string{"--prompt", "help"}},
+		{"long --print with flags before help prompt", []string{"--print", "--output-format", "json", "help"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := adapter.AnalyzeCLIArgs(tc.args)
+			if !res.IsPrintMode {
+				t.Errorf("%q: IsPrintMode = false, want true", tc.args)
+			}
+			if res.Command != "" {
+				t.Errorf("%q: Command = %q, want empty", tc.args, res.Command)
+			}
+			if res.IsInfoOnly || res.IsGlobal || res.ChangesAuth || res.IsSubcommand {
+				t.Errorf("%q: prompt misclassified as command: %+v", tc.args, res)
+			}
+		})
+	}
 }

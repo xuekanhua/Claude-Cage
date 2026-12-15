@@ -74,6 +74,9 @@ func ValidateIntegrityPolicy(toolID string, spec tooladapter.DesktopAppSpec) err
 		if toolID != "antigravity" {
 			return fmt.Errorf("adapter %q must not enable AllowGCSCRC32CFallback (reserved exclusively for antigravity)", toolID)
 		}
+		if !slices.Equal(policy.GCSCRC32CAllowedArches, []string{"arm64"}) {
+			return fmt.Errorf("adapter %q enables AllowGCSCRC32CFallback with arches %q: must be restricted strictly to [arm64]", toolID, policy.GCSCRC32CAllowedArches)
+		}
 		if len(policy.GCSCRC32CAllowedPrefixes) == 0 {
 			return fmt.Errorf("adapter %q enables AllowGCSCRC32CFallback without GCSCRC32CAllowedPrefixes", toolID)
 		}
@@ -83,8 +86,13 @@ func ValidateIntegrityPolicy(toolID string, spec tooladapter.DesktopAppSpec) err
 				return fmt.Errorf("adapter %q has invalid GCS crc32c prefix %q: must pin https://storage.googleapis.com/<non-empty-prefix>", toolID, prefix)
 			}
 		}
-	} else if len(policy.GCSCRC32CAllowedPrefixes) > 0 {
-		return fmt.Errorf("adapter %q must not declare GCSCRC32CAllowedPrefixes when AllowGCSCRC32CFallback is false", toolID)
+	} else {
+		if len(policy.GCSCRC32CAllowedArches) > 0 {
+			return fmt.Errorf("adapter %q must not declare GCSCRC32CAllowedArches when AllowGCSCRC32CFallback is false", toolID)
+		}
+		if len(policy.GCSCRC32CAllowedPrefixes) > 0 {
+			return fmt.Errorf("adapter %q must not declare GCSCRC32CAllowedPrefixes when AllowGCSCRC32CFallback is false", toolID)
+		}
 	}
 	if spec.SourceType == "apt" && !fingerprintPattern.MatchString(spec.SigningKeyFingerprint) {
 		return fmt.Errorf("adapter %q APT desktop app must declare a 40-char uppercase hex SigningKeyFingerprint, got %q", toolID, spec.SigningKeyFingerprint)
@@ -254,22 +262,41 @@ func runDesktopArtifactIntegrity(t *testing.T, toolID string, desktop tooladapte
 			}
 		}
 
-		// Missing strong hash behavior: ONLY Antigravity on its pinned GCS prefix may fall back to GCS crc32c.
+		// Missing strong hash behavior: ONLY Antigravity on ARM64 with its pinned GCS prefix may fall back to GCS crc32c.
 		if desktop.Integrity.AllowGCSCRC32CFallback {
 			if toolID != "antigravity" {
 				t.Fatalf("only antigravity may enable AllowGCSCRC32CFallback, got %q", toolID)
 			}
 			pinnedGCS := desktop.Integrity.GCSCRC32CAllowedPrefixes[0] + "2.41.1-12345/linux-arm/Antigravity.tar.gz"
 			method, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
-				Version: "2.41.1",
-				URL:     pinnedGCS,
+				Version:   "2.41.1",
+				Arch:      "arm64",
+				URL:       pinnedGCS,
+				GCSCRC32C: "4waSgw==",
 			})
 			if err != nil || method != tooladapter.VerifyGCSCRC32C {
-				t.Errorf("VerifyArtifactPlan(%q, pinned GCS fallback) = (%q, %v), want (%q, nil)", toolID, method, err, tooladapter.VerifyGCSCRC32C)
+				t.Errorf("VerifyArtifactPlan(%q, arm64 pinned GCS fallback) = (%q, %v), want (%q, nil)", toolID, method, err, tooladapter.VerifyGCSCRC32C)
+			}
+			// AMD64 (or unspecified arch) must NEVER fall back to GCS crc32c without a strong hash.
+			pinnedAMD64 := desktop.Integrity.GCSCRC32CAllowedPrefixes[0] + "2.41.1-12345/linux-x64/Antigravity.tar.gz"
+			if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+				Version:   "2.41.1",
+				Arch:      "amd64",
+				URL:       pinnedAMD64,
+				GCSCRC32C: "4waSgw==",
+			}); err == nil {
+				t.Errorf("VerifyArtifactPlan(%q) allowed GCS crc32c fallback on amd64 without strong hash", toolID)
+			}
+			if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
+				Version: "2.41.1",
+				URL:     pinnedGCS,
+			}); err == nil {
+				t.Errorf("VerifyArtifactPlan(%q) allowed GCS crc32c fallback without specifying arm64 arch", toolID)
 			}
 			// Unpinned GCS bucket path must be rejected when strong hash is missing.
 			if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
 				Version: "2.41.1",
+				Arch:    "arm64",
 				URL:     "https://storage.googleapis.com/unapproved-bucket/Antigravity.tar.gz",
 			}); err == nil {
 				t.Errorf("VerifyArtifactPlan(%q) allowed GCS crc32c fallback on unpinned bucket", toolID)
@@ -277,6 +304,7 @@ func runDesktopArtifactIntegrity(t *testing.T, toolID string, desktop tooladapte
 			// Invalid base64 crc32c value must be rejected.
 			if _, err := desktop.VerifyArtifactPlan(tooladapter.DesktopArtifactRelease{
 				Version:   "2.41.1",
+				Arch:      "arm64",
 				URL:       pinnedGCS,
 				GCSCRC32C: "not-valid-4-byte-b64",
 			}); err == nil {

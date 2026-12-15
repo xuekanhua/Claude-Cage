@@ -66,7 +66,7 @@ for value in json.loads(sys.argv[1]): sys.stdout.write(value + "\0")' "$app_reso
   (cd "$temporary" && timeout 90 env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 \
     http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
     "${runner[@]}" "$temporary/resolve" "$arch" ${arguments[@]+"${arguments[@]}"}) | head -c 65536 > "$temporary/release.json"
-  python3 -I - "$temporary/release.json" "$app_hosts" "${app_url_prefixes:-}" "${app_require_strong_hash:-0}" "${app_strong_hash_algs:-}" "${app_allow_gcs_crc32c:-0}" "${app_gcs_crc32c_prefixes:-}" > "$temporary/release" <<'CHECK'
+  python3 -I - "$temporary/release.json" "$app_hosts" "${app_url_prefixes:-}" "${app_require_strong_hash:-0}" "${app_strong_hash_algs:-}" "${app_allow_gcs_crc32c:-0}" "${app_gcs_crc32c_prefixes:-}" "$arch" "${app_gcs_crc32c_arches:-}" > "$temporary/release" <<'CHECK'
 import json, posixpath, re, sys
 from urllib.parse import urlsplit
 
@@ -97,6 +97,8 @@ require_strong = sys.argv[4] == "1"
 strong_algs = sys.argv[5].split()
 allow_gcs_crc32c = sys.argv[6] == "1"
 gcs_prefixes = sys.argv[7].split()
+arch = sys.argv[8].strip().lower()
+gcs_arches = [a.lower() for a in sys.argv[9].split()] or ["arm64"]
 
 if not isinstance(release, dict):
     sys.exit("插件未能给出最新版本")
@@ -129,7 +131,7 @@ elif sha256:
         sys.exit("当前应用不允许使用 SHA-256 校验策略")
     verify_alg, digest = "sha256", sha256.lower()
 elif require_strong:
-    if allow_gcs_crc32c and parts.hostname == "storage.googleapis.com" and matches_prefix(url, parts, gcs_prefixes, require_gcs=True):
+    if allow_gcs_crc32c and arch in gcs_arches and parts.hostname == "storage.googleapis.com" and matches_prefix(url, parts, gcs_prefixes, require_gcs=True):
         verify_alg, digest = "gcs-crc32c", ""
     else:
         sys.exit("安装策略要求强哈希校验（SHA-256/SHA-512），但未提供有效校验值，安装已停止。")
@@ -192,9 +194,9 @@ VERIFY_SHA
           fi
           ;;
         gcs-crc32c)
-          if [[ ${app_allow_gcs_crc32c:-0} != 1 ]]; then
+          if [[ ${app_allow_gcs_crc32c:-0} != 1 || " ${app_gcs_crc32c_arches:-arm64} " != *" ${arch:-} "* ]]; then
             rm -rf -- "$part" "$part.ranges"
-            echo '当前应用不允许 GCS crc32c 回退校验，安装已停止。' >&2
+            echo '当前应用或处理器架构不允许 GCS crc32c 回退校验，安装已停止。' >&2
             exit 1
           fi
           local gcs_headers

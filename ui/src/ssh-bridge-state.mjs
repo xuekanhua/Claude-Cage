@@ -120,9 +120,6 @@ export function buildToggleAliasPayload(rawStatus, aliasName, checked) {
       currentSet.delete(alias.name);
     }
   }
-  for (const extra of currentSet) {
-    ordered.push(extra);
-  }
   return { approved_aliases: ordered };
 }
 

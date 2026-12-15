@@ -33,6 +33,7 @@ type claudeAccount struct {
 	Number                  uint32       `json:"number"`
 	ID                      string       `json:"id"`
 	Name                    string       `json:"name"`
+	LegacyReservedName      string       `json:"legacy_reserved_name,omitempty"`
 	Label                   string       `json:"label"`
 	Source                  string       `json:"source"`
 	ProfileID               string       `json:"profile_id,omitempty"`
@@ -326,6 +327,7 @@ func (list *claudeAccountList) change(input claudeAccountInput) error {
 			return err
 		}
 		next.Name = a.Name
+		next.LegacyReservedName = a.LegacyReservedName
 	}
 	*a = next
 	return nil

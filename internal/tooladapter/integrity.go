@@ -26,6 +26,7 @@ const (
 // candidate prior to download and verification.
 type DesktopArtifactRelease struct {
 	Version   string
+	Arch      string
 	URL       string
 	SHA512    string
 	SHA256    string
@@ -77,6 +78,14 @@ func (s DesktopAppSpec) VerifyArtifactPlan(rel DesktopArtifactRelease) (Verifica
 	}
 
 	if s.Integrity.AllowGCSCRC32CFallback {
+		arch := strings.ToLower(strings.TrimSpace(rel.Arch))
+		allowedArches := s.Integrity.GCSCRC32CAllowedArches
+		if len(allowedArches) == 0 {
+			allowedArches = []string{"arm64"}
+		}
+		if arch == "" || !slices.Contains(allowedArches, arch) {
+			return "", fmt.Errorf("tooladapter: GCS crc32c fallback is not permitted for arch %q (allowed: %s)", rel.Arch, strings.Join(allowedArches, ","))
+		}
 		if host != "storage.googleapis.com" || !matchesPinnedGCSPrefix(u, s.Integrity.GCSCRC32CAllowedPrefixes) {
 			return "", fmt.Errorf("tooladapter: GCS crc32c fallback is not permitted for URL %q", rel.URL)
 		}

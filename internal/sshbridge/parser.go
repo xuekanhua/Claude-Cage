@@ -571,7 +571,7 @@ func BuildSyncPlan(parsed *ParsedHostConfig, approvedAliases []string, keysDir s
 	missingSet := map[string]bool{}
 
 	addAllow := func(host string, port int) {
-		if !isSafeHostToken(host) {
+		if !isSafeHostToken(host) || IsLoopbackOrUnspecifiedHost(host) {
 			return
 		}
 		if port <= 0 || port > 65535 {

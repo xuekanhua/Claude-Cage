@@ -135,6 +135,95 @@ func TestHostCLIBuiltInToolReportsConflictWithLegacyClaudeAccountName(t *testing
 	}
 }
 
+func TestBackgroundClaudeAccountSavePreservesReservedCommandConflictUntilRenamed(t *testing.T) {
+	s := testServer(t)
+	raw := map[string]any{
+		"last_number": 4,
+		"accounts": []map[string]any{
+			{
+				"id":     strings.Repeat("a", 24),
+				"number": 2,
+				"name":   "codex",
+				"label":  "Legacy Codex Account",
+				"email":  "legacy-codex@example.test",
+				"source": "managed",
+				"status": "ready",
+			},
+			{
+				"id":     strings.Repeat("b", 24),
+				"number": 4,
+				"name":   "AGY",
+				"label":  "Legacy Agy Account",
+				"email":  "legacy-agy@example.test",
+				"source": "managed",
+				"status": "ready",
+			},
+		},
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.profile, "claude-accounts.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a background quota refresh: load, mutate quota, and save back to disk.
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		t.Fatalf("loadClaudeAccounts: %v", err)
+	}
+	now := time.Now()
+	list.Accounts[0].mergeQuota(&claudeQuota{
+		ObservedAt: now.Unix(),
+		FiveHour:   &claudeWindow{UsedPercentage: 12, ResetsAt: now.Add(time.Hour).Unix()},
+	}, now)
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatalf("saveClaudeAccounts: %v", err)
+	}
+
+	// Conflict detection must survive background saves for both codex and agy.
+	for _, tc := range []struct {
+		tool   string
+		number uint32
+	}{
+		{"codex", 2},
+		{"agy", 4},
+	} {
+		adapter, err := s.resolveToolAdapter(tc.tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.checkToolAccountConflict(adapter); err == nil {
+			t.Fatalf("background save defeated checkToolAccountConflict for %q", tc.tool)
+		}
+		conflict, err := s.conflictingClaudeAccountForTool(tc.tool)
+		if err != nil || conflict == nil || conflict.Number != tc.number {
+			t.Fatalf("conflictingClaudeAccountForTool(%q) = (%+v, %v), want account #%d", tc.tool, conflict, err, tc.number)
+		}
+	}
+
+	// Explicit rename via list.change (Workbench UI path) clears the conflict cleanly.
+	list, err = s.loadClaudeAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newName := "claude-work"
+	if err := list.change(claudeAccountInput{Action: "update", ID: strings.Repeat("a", 24), Name: &newName}); err != nil {
+		t.Fatalf("list.change rename: %v", err)
+	}
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	if conflict, err := s.conflictingClaudeAccountForTool("codex"); err != nil || conflict != nil {
+		t.Fatalf("codex conflict persisted after explicit rename: %+v %v", conflict, err)
+	}
+	// Unrenamed agy account must still report its conflict.
+	if conflict, err := s.conflictingClaudeAccountForTool("agy"); err != nil || conflict == nil {
+		t.Fatalf("unrenamed agy conflict lost after renaming codex account: %+v %v", conflict, err)
+	}
+}
+
 func TestHostCLICodexAndAgyFailClosedOnEgressAndExemptHelpVersion(t *testing.T) {
 	s := agentTestController(t)
 	s.ready = true

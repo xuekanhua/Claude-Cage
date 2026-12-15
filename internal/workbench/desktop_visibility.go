@@ -71,6 +71,12 @@ func (d *displayViewDemand) acquire(update func(bool) error) (func(), error) {
 
 func (d *displayViewDemand) reset() {
 	d.op.Lock()
+	d.mu.Lock()
+	if d.idle != nil {
+		d.idle.Stop()
+		d.idle = nil
+	}
+	d.mu.Unlock()
 	d.known = false
 	d.op.Unlock()
 }
@@ -118,6 +124,28 @@ func (s *Server) desktopInstanceView(id string) *displayViewDemand {
 	return demand
 }
 
+func (s *Server) resetAllDesktopInstanceViews() {
+	s.desktopInstanceViewsMu.Lock()
+	views := s.desktopInstanceViews
+	s.desktopInstanceViews = nil
+	s.desktopInstanceViewsMu.Unlock()
+	for _, demand := range views {
+		demand.reset()
+	}
+}
+
+func (s *Server) resetDesktopInstanceView(id string, remove bool) {
+	s.desktopInstanceViewsMu.Lock()
+	demand := s.desktopInstanceViews[id]
+	if remove && demand != nil {
+		delete(s.desktopInstanceViews, id)
+	}
+	s.desktopInstanceViewsMu.Unlock()
+	if demand != nil {
+		demand.reset()
+	}
+}
+
 func (s *Server) acquireDesktopInstanceView(id string) (func(), error) {
 	return s.desktopInstanceView(id).acquire(func(show bool) error {
 		return s.changeDesktopInstanceVisibility(id, show)
@@ -150,10 +178,11 @@ sudo -n nsenter --target "$pid" --mount --net --setuid "$(id -u)" --setgid "$(id
 ` + linuxDesktopVisibility + `
 CAGE_DESKTOP_VISIBILITY
 `
-	if _, err := s.guestQuick(ctx, script); err != nil && ctx.Err() == nil {
+	_, err := s.guestQuick(ctx, script)
+	if err != nil && ctx.Err() == nil {
 		_ = diagnostics.New(s.profile).Record("warn", "desktop-visibility", "应用窗口显示状态未能同步："+err.Error())
 	}
-	return nil
+	return err
 }
 
 func (s *Server) changeBrowserVisibility(show bool) error {

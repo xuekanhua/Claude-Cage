@@ -11,6 +11,7 @@ stereo packet boundary so host framing stays aligned across idle pauses.
 """
 
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -140,6 +141,10 @@ class AudioOutputGate:
 
         self.stop_event = threading.Event()
         self.check_event = threading.Event()
+        self._signal_stop = False
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
         self._lock = threading.Lock()
         self._stdout_lock = threading.Lock()
         self._sub_lock = threading.Lock()
@@ -148,6 +153,30 @@ class AudioOutputGate:
         self._pump_thread = None
         self._inactive_since = None
         self._bytes_in_packet = 0
+
+    def _wake_stdin(self):
+        fd = self._wake_w
+        if fd is None:
+            return
+        try:
+            os.write(fd, b"\x01")
+        except OSError:
+            pass
+
+    def request_stop(self):
+        """Async-signal-safe stop request: never acquires locks."""
+        self._signal_stop = True
+        self._wake_stdin()
+
+    def _close_wake_pipe(self):
+        r_fd, w_fd = self._wake_r, self._wake_w
+        self._wake_r, self._wake_w = None, None
+        for fd in (r_fd, w_fd):
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def _write_stdout(self, data):
         if not data:
@@ -161,6 +190,7 @@ class AudioOutputGate:
             except OSError:
                 self.stop_event.set()
                 self.check_event.set()
+                self._wake_stdin()
                 return False
 
     def _pad_packet_boundary(self):
@@ -176,6 +206,7 @@ class AudioOutputGate:
             except OSError:
                 self.stop_event.set()
                 self.check_event.set()
+                self._wake_stdin()
 
     def _pump_capture(self, proc):
         stream = proc.stdout
@@ -305,11 +336,45 @@ class AudioOutputGate:
                 self.stop_event.wait(0.5)
 
     def _stdin_loop(self):
+        stdin_fd = None
         try:
-            while not self.stop_event.is_set():
-                data = self.stdin.read(64)
-                if not data:
-                    break
+            stdin_fd = self.stdin.fileno()
+        except (AttributeError, OSError, ValueError):
+            stdin_fd = None
+
+        try:
+            if stdin_fd is not None and self._wake_r is not None:
+                while not self.stop_event.is_set() and not self._signal_stop:
+                    wake_r = self._wake_r
+                    if wake_r is None:
+                        break
+                    try:
+                        readable, _, _ = select.select([stdin_fd, wake_r], [], [])
+                    except InterruptedError:
+                        continue
+                    except (OSError, ValueError):
+                        break
+                    if wake_r in readable:
+                        try:
+                            os.read(wake_r, 64)
+                        except OSError:
+                            pass
+                        if self.stop_event.is_set() or self._signal_stop:
+                            break
+                    if stdin_fd in readable:
+                        try:
+                            data = os.read(stdin_fd, 64)
+                        except InterruptedError:
+                            continue
+                        except OSError:
+                            break
+                        if not data:
+                            break
+            else:
+                while not self.stop_event.is_set() and not self._signal_stop:
+                    data = self.stdin.read(64)
+                    if not data:
+                        break
         except OSError:
             pass
         finally:
@@ -329,6 +394,7 @@ class AudioOutputGate:
     def stop(self):
         self.stop_event.set()
         self.check_event.set()
+        self._wake_stdin()
         with self._sub_lock:
             sub = self._sub_proc
         if sub is not None:
@@ -352,6 +418,7 @@ class AudioOutputGate:
             self.stop()
             for t in threads:
                 t.join(timeout=1.5)
+            self._close_wake_pipe()
 
 
 def main(argv):
@@ -360,7 +427,7 @@ def main(argv):
     gate = AudioOutputGate(server=server, sink_name=sink_name)
 
     def handle_signal(_signum, _frame):
-        gate.stop()
+        gate.request_stop()
 
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)

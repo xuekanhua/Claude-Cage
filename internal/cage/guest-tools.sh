@@ -296,7 +296,7 @@ cage_install_tool_package() {
       local manifest
       manifest="$(curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${arch}.json" </dev/null)"
       wanted="$(printf '%s' "$manifest" | jq -er '.version | select(type == "string") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"))')"
-      url="$(printf '%s' "$manifest" | jq -er '.url | select(type == "string") | select(startswith("https://storage.googleapis.com/antigravity-public/antigravity-cli/"))')"
+      url="$(printf '%s' "$manifest" | jq -er '.url | select(type == "string") | select(startswith("https://storage.googleapis.com/antigravity-public/antigravity-cli/")) | select((split("?")[0] | split("#")[0] | split("/") | any(. == ".." or (ascii_downcase | contains("%2e")))) | not)')"
       checksum="$(printf '%s' "$manifest" | jq -er '.sha512 | select(type == "string") | ascii_downcase | select(test("^[0-9a-f]{128}$"))')"
       if [ -x "$HOME/.local/bin/agy" ]; then
         current="$("$HOME/.local/bin/agy" --version | awk '{ for (i=1; i<=NF; i++) print $i }' | cage_tool_version)" || current=''

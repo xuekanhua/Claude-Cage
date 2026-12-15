@@ -139,11 +139,26 @@ func TestIntegrityPolicyRestrictsCRC32CFallbackToAntigravityOnly(t *testing.T) {
 			RequireStrongHash:        true,
 			StrongHashAlgorithms:     []string{"sha512", "sha256"},
 			AllowGCSCRC32CFallback:   true,
+			GCSCRC32CAllowedArches:   []string{"arm64"},
 			GCSCRC32CAllowedPrefixes: []string{"https://storage.googleapis.com/antigravity-releases/"},
 		},
 	}
 	if err := contracttest.ValidateIntegrityPolicy("antigravity", antigravityPinned); err != nil {
 		t.Fatalf("ValidateIntegrityPolicy rejected valid antigravity policy: %v", err)
+	}
+
+	antigravityAMD64 := tooladapter.DesktopAppSpec{
+		SourceType: "archive",
+		Integrity: tooladapter.IntegrityPolicy{
+			RequireStrongHash:        true,
+			StrongHashAlgorithms:     []string{"sha512", "sha256"},
+			AllowGCSCRC32CFallback:   true,
+			GCSCRC32CAllowedArches:   []string{"arm64", "amd64"},
+			GCSCRC32CAllowedPrefixes: []string{"https://storage.googleapis.com/antigravity-releases/"},
+		},
+	}
+	if err := contracttest.ValidateIntegrityPolicy("antigravity", antigravityAMD64); err == nil {
+		t.Fatal("ValidateIntegrityPolicy allowed crc32c fallback on amd64")
 	}
 
 	antigravityUnpinned := tooladapter.DesktopAppSpec{
@@ -152,6 +167,7 @@ func TestIntegrityPolicyRestrictsCRC32CFallbackToAntigravityOnly(t *testing.T) {
 			RequireStrongHash:        true,
 			StrongHashAlgorithms:     []string{"sha512"},
 			AllowGCSCRC32CFallback:   true,
+			GCSCRC32CAllowedArches:   []string{"arm64"},
 			GCSCRC32CAllowedPrefixes: []string{"https://storage.googleapis.com/"},
 		},
 	}

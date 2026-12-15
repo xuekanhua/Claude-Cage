@@ -135,10 +135,17 @@ func (s *Server) conflictingClaudeAccountForTool(cliCommand string) (*claudeAcco
 	}
 	for i := range accounts {
 		a := accounts[i]
+		conflictName := ""
 		if a.Name != "" && cagecmd.AccountNameKey(a.Name) == key {
+			conflictName = a.Name
+		} else if a.LegacyReservedName != "" && cagecmd.AccountNameKey(a.LegacyReservedName) == key {
+			conflictName = a.LegacyReservedName
+		}
+		if conflictName != "" {
 			if a.Number == 0 {
 				a.Number = uint32(i + 1)
 			}
+			a.Name = conflictName
 			return &a, nil
 		}
 	}

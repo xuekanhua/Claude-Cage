@@ -78,6 +78,7 @@ func (AntigravityAdapter) DesktopApp() DesktopAppSpec {
 			RequireStrongHash:        true,
 			StrongHashAlgorithms:     []string{"sha512", "sha256"},
 			AllowGCSCRC32CFallback:   true,
+			GCSCRC32CAllowedArches:   []string{"arm64"},
 			GCSCRC32CAllowedPrefixes: []string{"https://storage.googleapis.com/antigravity-public/antigravity-hub/"},
 		},
 		Schemes:       []string{"antigravity"},
@@ -142,6 +143,12 @@ func (AntigravityAdapter) AnalyzeCLIArgs(args []string) CLIArgAnalysis {
 			n.ValueIndex = i
 		}
 		switch key {
+		case "-p", "--prompt":
+			if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				n.ValueIndex = i
+				n.Value = args[i]
+			}
 		case "--add-dir", "--agent", "--conversation", "-r", "--resume",
 			"--effort", "-i", "--prompt-interactive", "--input-format",
 			"--json-schema", "--log-file", "--mode", "--model",
@@ -155,25 +162,27 @@ func (AntigravityAdapter) AnalyzeCLIArgs(args []string) CLIArgAnalysis {
 		record(n)
 	}
 
-	for i, token := range args[:out.StopIndex] {
-		if operands[i] || strings.HasPrefix(token, "-") {
-			continue
+	_, out.IsInfoOnly = out.Option("--help", "-h", "--version", "-v", "-V")
+	_, out.IsPrintMode = out.Option("-p", "--print", "--prompt")
+	if !out.IsPrintMode {
+		for i, token := range args[:out.StopIndex] {
+			if operands[i] || strings.HasPrefix(token, "-") {
+				continue
+			}
+			if out.Command != "" {
+				out.Verb = token
+				break
+			}
+			if token == "" {
+				break
+			}
+			out.Command = token
 		}
-		if out.Command != "" {
-			out.Verb = token
-			break
-		}
-		if token == "" {
-			break
-		}
-		out.Command = token
 	}
 
-	_, out.IsInfoOnly = out.Option("--help", "-h", "--version", "-v", "-V")
 	if out.Command == "help" {
 		out.IsInfoOnly = true
 	}
-	_, out.IsPrintMode = out.Option("-p", "--print", "--prompt")
 	out.ResumeValue, out.HasResume = out.Option("-r", "--resume", "--conversation")
 	_, out.HasContinue = out.Option("-c", "--continue")
 	out.IsGlobal = out.IsInfoOnly || slices.Contains(antigravityGlobalCommands, out.Command)

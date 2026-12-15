@@ -30,6 +30,12 @@ func (list *claudeAccountList) prepareCLIAccounts() error {
 		if a.Name != "" && claimed[cagecmd.AccountNameKey(a.Name)] == 1 && cagecmd.ValidAccountName(a.Name) {
 			continue
 		}
+		// Preserve a persisted legacy name that collides with a reserved command
+		// so background saves (e.g. quota refresh) cannot erase the conflict before
+		// the user explicitly renames the account.
+		if a.Name != "" && a.LegacyReservedName == "" && cagecmd.Reserved(a.Name) {
+			a.LegacyReservedName = a.Name
+		}
 		a.Name = ""
 		pending = append(pending, i)
 	}
@@ -118,5 +124,6 @@ func (list *claudeAccountList) renameCLIAccount(id, name string) error {
 		}
 	}
 	a.Name = name
+	a.LegacyReservedName = ""
 	return nil
 }

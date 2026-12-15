@@ -157,6 +157,7 @@ func desktopAppVariables(t desktopAppTarget) (string, error) {
 		{"app_require_strong_hash", requireStrongHash},
 		{"app_strong_hash_algs", strings.Join(t.integrity.StrongHashAlgorithms, " ")},
 		{"app_allow_gcs_crc32c", allowGCSCRC32C},
+		{"app_gcs_crc32c_arches", strings.Join(t.integrity.GCSCRC32CAllowedArches, " ")},
 		{"app_gcs_crc32c_prefixes", strings.Join(t.integrity.GCSCRC32CAllowedPrefixes, " ")},
 		{"app_resolver", resolver},
 		{"app_resolver_kind", kind},
@@ -563,6 +564,7 @@ func (s *Server) changeDesktopApp(t desktopAppTarget, action string) error {
 		}
 		script := plan.script
 		if action == "update" {
+			defer s.resetDesktopInstanceView(t.id, false)
 			s.setMessage("正在把 " + title + " 更新到官方最新版本，可在操作详情查看进度…")
 			script = "set -e\nsudo systemctl stop desktop-" + t.id + ".service 2>/dev/null || :\n" + cage.InstallTLS12Prelude(tls12Compat) + script
 		} else {
@@ -576,6 +578,7 @@ func (s *Server) changeDesktopApp(t desktopAppTarget, action string) error {
 		}
 		return runInstallMaintenanceScript(s.operationContext(), s.configPath, script, opts, s.jobs.execution(), s.jobs.execution())
 	case "remove":
+		defer s.resetDesktopInstanceView(t.id, true)
 		s.setMessage("正在卸载 " + title + "…")
 		return s.runDesktopScript(desktopAppRemoveScript(t), 5*time.Minute)
 	default:
@@ -584,6 +587,9 @@ func (s *Server) changeDesktopApp(t desktopAppTarget, action string) error {
 }
 
 func (s *Server) runDesktopAppSession(ctx context.Context, t desktopAppTarget, action string) error {
+	if action == "start" || action == "stop" {
+		defer s.resetDesktopInstanceView(t.id, action == "stop")
+	}
 	if action == "start" {
 		s.syncHostToolsConfigNow(ctx)
 	}

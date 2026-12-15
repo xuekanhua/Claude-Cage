@@ -435,6 +435,7 @@ func (s *Server) startEnvironment(syncTimezone bool) error {
 
 func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	s.desktopViews.reset()
+	s.resetAllDesktopInstanceViews()
 	s.browserViews.reset()
 	s.link().session.close()
 	s.desktopStatus.invalidate()

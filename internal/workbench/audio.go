@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -62,17 +63,45 @@ func (s *Server) audio(w http.ResponseWriter, r *http.Request) {
 	if s.audioStartCommand != nil {
 		cmd = s.audioStartCommand(ctx, command)
 	}
-	pipe, err := cmd.StdoutPipe()
+	// Keep stdin open for the lifetime of the stream so OpenSSH `ssh -T` does
+	// not forward immediate EOF to the guest audio-output helper. Closing this
+	// pipe on mute/cancel signals clean remote teardown in addition to killing ssh.
+	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
 		return
 	}
-	if err = cmd.Start(); err != nil {
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
 		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
 		return
 	}
-	defer func() { cancel(); pipe.Close(); _ = cmd.Wait() }()
-	s.streamAudio(w, r.WithContext(ctx), cancelReadCloser{ReadCloser: pipe, cancel: cancel})
+	if err = cmd.Start(); err != nil {
+		_ = stdinPipe.Close()
+		http.Error(w, "声音连接未能建立", http.StatusBadGateway)
+		return
+	}
+	var closeStdinOnce sync.Once
+	closeStdin := func() {
+		closeStdinOnce.Do(func() {
+			_ = stdinPipe.Close()
+		})
+	}
+	stopAudio := func() {
+		closeStdin()
+		cancel()
+	}
+	go func() {
+		<-ctx.Done()
+		closeStdin()
+	}()
+	defer func() {
+		stopAudio()
+		_ = pipe.Close()
+		_ = cmd.Wait()
+	}()
+	s.streamAudio(w, r.WithContext(ctx), cancelReadCloser{ReadCloser: pipe, cancel: stopAudio})
 }
 
 func (s *Server) streamAudio(w http.ResponseWriter, r *http.Request, source io.ReadCloser) {

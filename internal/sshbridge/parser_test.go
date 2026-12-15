@@ -252,3 +252,54 @@ Host deep-server
 		t.Errorf("expected synthetic Host block for raw ProxyJump hop 10.0.1.1:\n%s", plan.GuestConfig)
 	}
 }
+
+func TestBuildSyncPlan_FiltersLoopbackAndUnspecifiedTargetsFromAllowlist(t *testing.T) {
+	tmp := t.TempDir()
+	hostSSHDir := filepath.Join(tmp, "host-ssh")
+	keysDir := filepath.Join(tmp, "cage-keys")
+	if err := os.MkdirAll(keysDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(hostSSHDir, "config"), `
+Host local-v4
+  HostName 127.0.0.1
+  Port 2222
+
+Host local-name
+  HostName localhost
+
+Host local-sub
+  HostName dev.localhost
+
+Host local-v6
+  HostName ::1
+
+Host unspec-v4
+  HostName 0.0.0.0
+
+Host unspec-v6
+  HostName ::
+
+Host valid-via-loopback-jump
+  HostName 10.20.30.40
+  Port 2200
+  ProxyJump 127.0.0.1:2222
+`)
+
+	parsed, err := sshbridge.ParseHostConfig(filepath.Join(hostSSHDir, "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := sshbridge.BuildSyncPlan(parsed, []string{
+		"local-v4", "local-name", "local-sub", "local-v6", "unspec-v4", "unspec-v6", "valid-via-loopback-jump",
+	}, keysDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []sshbridge.Target{{Host: "10.20.30.40", Port: 2200}}
+	if !slices.Equal(plan.Allowlist, want) {
+		t.Fatalf("BuildSyncPlan allowlist = %+v, want only non-loopback target %+v", plan.Allowlist, want)
+	}
+}

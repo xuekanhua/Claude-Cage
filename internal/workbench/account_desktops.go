@@ -198,6 +198,9 @@ case $display in ''|*[!0-9]*) exit 1 ;; esac
 }
 
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
+	if action == "start" || action == "stop" || action == "delete" || action == "browser" {
+		defer s.resetDesktopInstanceView(instance, action == "stop" || action == "delete")
+	}
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
 	}

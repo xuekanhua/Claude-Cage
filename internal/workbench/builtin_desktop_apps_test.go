@@ -221,6 +221,7 @@ func TestBuiltinDesktopAppInstallPlanUsesAdapterIntegrityAndHosts(t *testing.T) 
 		"app_source=archive",
 		"app_require_strong_hash=1",
 		"app_allow_gcs_crc32c=1",
+		"app_gcs_crc32c_arches=arm64",
 		"app_gcs_crc32c_prefixes=https://storage.googleapis.com/antigravity-public/antigravity-hub/",
 	} {
 		if !strings.Contains(agyPlan.script, want) {
@@ -339,7 +340,7 @@ func TestLinuxAppInstallIntegrityBoundaries(t *testing.T) {
 	sum512 := sha512.Sum512(payload)
 	hex512 := hex.EncodeToString(sum512[:])
 
-	runCase := func(t *testing.T, target desktopAppTarget, releaseJSON string, gcsHeaders string) (string, error) {
+	runCase := func(t *testing.T, target desktopAppTarget, arch, releaseJSON, gcsHeaders string) (string, error) {
 		t.Helper()
 		home := t.TempDir()
 		temporary := t.TempDir()
@@ -354,7 +355,7 @@ func TestLinuxAppInstallIntegrityBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		script := `set -euo pipefail
-arch=arm64
+arch=` + arch + `
 temporary=` + temporary + `
 sleep() { :; }
 timeout() { shift; "$@"; }
@@ -395,62 +396,74 @@ printf 'SUCCESS alg=%s\n' "${release_verify_alg:-}"
 	validGCSHeader := "HTTP/2 200\r\nx-goog-hash: crc32c=4waSgw==, md5=deadbeef\r\ncontent-length: 9\r\n\r\n"
 
 	// 1. Codex valid SHA-256 passes.
-	out, err := runCase(t, codexTarget, `{"version":"26.1212.32238","url":"`+codexURL+`","sha256":"`+hex256+`"}`, "")
+	out, err := runCase(t, codexTarget, "arm64", `{"version":"26.1212.32238","url":"`+codexURL+`","sha256":"`+hex256+`"}`, "")
 	if err != nil || !strings.Contains(out, "SUCCESS alg=sha256") {
 		t.Fatalf("codex valid sha256 failed: %v\n%s", err, out)
 	}
 
 	// 2. Codex missing SHA-256 is rejected (never relaxes to crc32c or no-check).
-	out, err = runCase(t, codexTarget, `{"version":"26.1212.32238","url":"`+codexURL+`"}`, validGCSHeader)
+	out, err = runCase(t, codexTarget, "arm64", `{"version":"26.1212.32238","url":"`+codexURL+`"}`, validGCSHeader)
 	if err == nil {
 		t.Fatalf("codex missing sha256 unexpectedly succeeded:\n%s", out)
 	}
 
 	// 3. Codex mismatched SHA-256 is rejected.
-	out, err = runCase(t, codexTarget, `{"version":"26.1212.32238","url":"`+codexURL+`","sha256":"`+strings.Repeat("0", 64)+`"}`, "")
+	out, err = runCase(t, codexTarget, "arm64", `{"version":"26.1212.32238","url":"`+codexURL+`","sha256":"`+strings.Repeat("0", 64)+`"}`, "")
 	if err == nil {
 		t.Fatalf("codex mismatched sha256 unexpectedly succeeded:\n%s", out)
 	}
 
 	// 4. Codex wrong prefix on same host is rejected.
-	out, err = runCase(t, codexTarget, `{"version":"26.1212.32238","url":"https://persistent.oaistatic.com/other/chatgpt.deb","sha256":"`+hex256+`"}`, "")
+	out, err = runCase(t, codexTarget, "arm64", `{"version":"26.1212.32238","url":"https://persistent.oaistatic.com/other/chatgpt.deb","sha256":"`+hex256+`"}`, "")
 	if err == nil {
 		t.Fatalf("codex wrong prefix unexpectedly succeeded:\n%s", out)
 	}
 
 	// 5. Antigravity strong SHA-512 passes and prefers SHA-512 over crc32c (without invoking GCS HEAD).
-	out, err = runCase(t, agyTarget, `{"version":"2.41.1","url":"`+agyURL+`","sha512":"`+hex512+`"}`, "")
+	out, err = runCase(t, agyTarget, "arm64", `{"version":"2.41.1","url":"`+agyURL+`","sha512":"`+hex512+`"}`, "")
 	if err != nil || !strings.Contains(out, "SUCCESS alg=sha512") || strings.Contains(out, "HEAD_CALLED") {
 		t.Fatalf("antigravity valid sha512 failed: %v\n%s", err, out)
 	}
 
 	// 6. Antigravity ARM64 fallback without strong hash on pinned GCS URL passes when x-goog-hash crc32c matches.
-	out, err = runCase(t, agyTarget, `{"version":"2.41.1","url":"`+agyURL+`"}`, validGCSHeader)
+	out, err = runCase(t, agyTarget, "arm64", `{"version":"2.41.1","url":"`+agyURL+`"}`, validGCSHeader)
 	if err != nil || !strings.Contains(out, "SUCCESS alg=gcs-crc32c") {
 		t.Fatalf("antigravity valid GCS crc32c failed: %v\n%s", err, out)
 	}
 
+	// 6b. Antigravity AMD64 MUST reject missing strong hash even with pinned GCS URL and valid crc32c header.
+	agyAMD64URL := "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/linux-x64/Antigravity.tar.gz"
+	out, err = runCase(t, agyTarget, "amd64", `{"version":"2.41.1","url":"`+agyAMD64URL+`"}`, validGCSHeader)
+	if err == nil {
+		t.Fatalf("antigravity amd64 missing strong hash unexpectedly fell back to crc32c:\n%s", out)
+	}
+	// 6c. Antigravity AMD64 with valid SHA-512 passes.
+	out, err = runCase(t, agyTarget, "amd64", `{"version":"2.41.1","url":"`+agyAMD64URL+`","sha512":"`+hex512+`"}`, "")
+	if err != nil || !strings.Contains(out, "SUCCESS alg=sha512") {
+		t.Fatalf("antigravity amd64 valid sha512 failed: %v\n%s", err, out)
+	}
+
 	// 7. Antigravity ARM64 fallback rejects mismatched GCS crc32c.
 	badGCSHeader := "HTTP/2 200\r\nx-goog-hash: crc32c=" + base64.StdEncoding.EncodeToString([]byte{0, 0, 0, 0}) + "\r\n\r\n"
-	out, err = runCase(t, agyTarget, `{"version":"2.41.1","url":"`+agyURL+`"}`, badGCSHeader)
+	out, err = runCase(t, agyTarget, "arm64", `{"version":"2.41.1","url":"`+agyURL+`"}`, badGCSHeader)
 	if err == nil {
 		t.Fatalf("antigravity mismatched crc32c unexpectedly succeeded:\n%s", out)
 	}
 
 	// 8. Antigravity ARM64 fallback rejects missing x-goog-hash header.
-	out, err = runCase(t, agyTarget, `{"version":"2.41.1","url":"`+agyURL+`"}`, "HTTP/2 200\r\ncontent-length: 9\r\n\r\n")
+	out, err = runCase(t, agyTarget, "arm64", `{"version":"2.41.1","url":"`+agyURL+`"}`, "HTTP/2 200\r\ncontent-length: 9\r\n\r\n")
 	if err == nil {
 		t.Fatalf("antigravity missing crc32c header unexpectedly succeeded:\n%s", out)
 	}
 
 	// 9. Antigravity rejects unpinned GCS bucket when strong hash is missing.
-	out, err = runCase(t, agyTarget, `{"version":"2.41.1","url":"https://storage.googleapis.com/unapproved-bucket/Antigravity.tar.gz"}`, validGCSHeader)
+	out, err = runCase(t, agyTarget, "arm64", `{"version":"2.41.1","url":"https://storage.googleapis.com/unapproved-bucket/Antigravity.tar.gz"}`, validGCSHeader)
 	if err == nil {
 		t.Fatalf("antigravity unpinned GCS bucket unexpectedly succeeded:\n%s", out)
 	}
 
 	// 10. Antigravity rejects path-traversal URL escaping pinned GCS prefix.
-	out, err = runCase(t, agyTarget, `{"version":"2.41.1","url":"https://storage.googleapis.com/antigravity-public/antigravity-hub/../../evil/Antigravity.tar.gz"}`, validGCSHeader)
+	out, err = runCase(t, agyTarget, "arm64", `{"version":"2.41.1","url":"https://storage.googleapis.com/antigravity-public/antigravity-hub/../../evil/Antigravity.tar.gz"}`, validGCSHeader)
 	if err == nil {
 		t.Fatalf("antigravity path-traversal URL unexpectedly succeeded:\n%s", out)
 	}

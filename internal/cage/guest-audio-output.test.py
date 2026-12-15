@@ -1,6 +1,9 @@
 import importlib.util
 import io
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -161,6 +164,39 @@ class GuestAudioOutputTests(unittest.TestCase):
             out_writer.close()
             out_reader.close()
             in_reader.close()
+
+    def test_sigterm_exits_promptly_while_stdin_remains_open(self):
+        script = str(Path(__file__).with_name("guest-audio-output.py"))
+        proc = subprocess.Popen(
+            [sys.executable, script, "unix:/nonexistent/pulse-test", "null"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            # Give the process a moment to install signal handlers and enter _stdin_loop.
+            time.sleep(0.25)
+            self.assertIsNone(proc.poll(), "process exited prematurely while stdin was still open")
+
+            # Send SIGTERM while keeping stdin open: must exit cleanly without hanging on PEP 475 read retry.
+            proc.send_signal(signal.SIGTERM)
+            try:
+                rc = proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2.0)
+                self.fail("guest-audio-output.py hung on SIGTERM while stdin remained open")
+            self.assertEqual(rc, 0, f"expected clean exit code 0 on SIGTERM, got {rc}")
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2.0)
 
 
 if __name__ == "__main__":

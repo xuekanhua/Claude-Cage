@@ -56,6 +56,7 @@ type IntegrityPolicy struct {
 	RequireStrongHash        bool
 	StrongHashAlgorithms     []string
 	AllowGCSCRC32CFallback   bool
+	GCSCRC32CAllowedArches   []string
 	GCSCRC32CAllowedPrefixes []string
 }
 

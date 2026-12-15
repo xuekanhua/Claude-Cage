@@ -93,6 +93,28 @@ test("enable/disable, individual alias toggle, select-all, and clear-all payload
   assert.deepEqual(buildClearAllPayload(), { approved_aliases: [] });
 });
 
+test("toggling an alias drops stale approved aliases removed from host SSH config", () => {
+  const statusWithStale = normalizeSSHBridgeStatus({
+    ...sampleDisabledStatus,
+    enabled: true,
+    approved_aliases: ["removed-host", "prod", "also-gone"],
+    aliases: [
+      { ...sampleDisabledStatus.aliases[0], approved: true },
+      { ...sampleDisabledStatus.aliases[1], approved: false },
+    ],
+  });
+
+  // Checking staging must drop "removed-host" and "also-gone" so the server never returns HTTP 400.
+  assert.deepEqual(buildToggleAliasPayload(statusWithStale, "staging", true), {
+    approved_aliases: ["prod", "staging"],
+  });
+
+  // Unchecking prod must also drop stale aliases.
+  assert.deepEqual(buildToggleAliasPayload(statusWithStale, "prod", false), {
+    approved_aliases: [],
+  });
+});
+
 test("newly discovered unchecked aliases are visually distinguished without auto-approving", () => {
   const initialStatus = normalizeSSHBridgeStatus({
     ...sampleDisabledStatus,
