@@ -434,6 +434,12 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, state)
 		return
 	case "vnc":
+		release, err := s.acquireDesktopInstanceView(target.id)
+		if err != nil {
+			http.Error(w, "无法恢复应用画面，请重新连接", http.StatusBadGateway)
+			return
+		}
+		defer release()
 		s.streamDesktopSocket(w, r, run+"/vnc.sock")
 		return
 	case "vnc-credentials":
@@ -469,6 +475,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "应用画面尺寸未能调整", 502)
 			return
 		}
+		s.recordDisplayCanvas("desktop-app-"+target.id, size.Width, size.Height, size.Scale, size.BudgetScaled)
 		displayResizeReply(w, size, scale, output)
 		return
 	case "start", "stop":

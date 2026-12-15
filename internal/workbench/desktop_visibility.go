@@ -49,7 +49,7 @@ func (d *displayViewDemand) background(update func(bool) error) {
 	if d.idle != nil {
 		d.idle.Stop()
 	}
-	d.idle = time.AfterFunc(500*time.Millisecond, func() { _ = d.apply(update) })
+	d.idle = time.AfterFunc(50*time.Millisecond, func() { _ = d.apply(update) })
 }
 
 func (d *displayViewDemand) acquire(update func(bool) error) (func(), error) {
@@ -102,6 +102,58 @@ func (s *Server) changeDesktopVisibility(show bool) error {
 		return s.desktopDisplayUpdate(show)
 	}
 	return s.updateDesktopVisibility(show)
+}
+
+func (s *Server) desktopInstanceView(id string) *displayViewDemand {
+	s.desktopInstanceViewsMu.Lock()
+	defer s.desktopInstanceViewsMu.Unlock()
+	if s.desktopInstanceViews == nil {
+		s.desktopInstanceViews = map[string]*displayViewDemand{}
+	}
+	demand := s.desktopInstanceViews[id]
+	if demand == nil {
+		demand = &displayViewDemand{}
+		s.desktopInstanceViews[id] = demand
+	}
+	return demand
+}
+
+func (s *Server) acquireDesktopInstanceView(id string) (func(), error) {
+	return s.desktopInstanceView(id).acquire(func(show bool) error {
+		return s.changeDesktopInstanceVisibility(id, show)
+	})
+}
+
+func (s *Server) changeDesktopInstanceVisibility(id string, show bool) error {
+	if s.desktopInstanceDisplayUpdate != nil {
+		return s.desktopInstanceDisplayUpdate(id, show)
+	}
+	return s.updateDesktopInstanceVisibility(id, show)
+}
+
+func (s *Server) updateDesktopInstanceVisibility(id string, show bool) error {
+	if !s.vmRunning() || !validClaudeID(id) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 5*time.Second)
+	defer cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	run := "/run/desktop-" + id
+	script := `set -eu
+pid=$(systemctl show --property=MainPID --value desktop-` + id + `.service 2>/dev/null || true)
+test "${pid:-0}" -gt 1 || exit 0
+display=$(cat ` + run + `/display 2>/dev/null || true)
+case $display in ''|*[!0-9]*) exit 0 ;; esac
+sudo -n nsenter --target "$pid" --mount --net --setuid "$(id -u)" --setgid "$(id -g)" -- /usr/bin/python3 - ` + strconv.FormatBool(show) + ` ` + run + ` ":$display" '*' <<'CAGE_DESKTOP_VISIBILITY'
+` + linuxDesktopVisibility + `
+CAGE_DESKTOP_VISIBILITY
+`
+	if _, err := s.guestQuick(ctx, script); err != nil && ctx.Err() == nil {
+		_ = diagnostics.New(s.profile).Record("warn", "desktop-visibility", "应用窗口显示状态未能同步："+err.Error())
+	}
+	return nil
 }
 
 func (s *Server) changeBrowserVisibility(show bool) error {

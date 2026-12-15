@@ -14,6 +14,86 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+type displayCanvasStatus struct {
+	Source       string    `json:"source"`
+	Preset       string    `json:"preset"`
+	Width        int       `json:"width"`
+	Height       int       `json:"height"`
+	Scale        float64   `json:"scale,omitempty"`
+	Pixels       int64     `json:"pixels"`
+	PixelBudget  int64     `json:"pixel_budget"`
+	BudgetScaled bool      `json:"budget_scaled"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+func displayPresetPixelBudget(preset string) (budget int64, nominalScale float64) {
+	switch preset {
+	case DisplayPresetFast:
+		return 3_000_000, 1
+	case DisplayPresetBalanced:
+		return 3_000_000, 1.5
+	default:
+		return 5_000_000, 2
+	}
+}
+
+func (s *Server) recordDisplayCanvas(source string, width, height int, scale float64, budgetScaled bool) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	preset := s.displayPreset()
+	budget, nominal := displayPresetPixelBudget(preset)
+	pixels := int64(width) * int64(height)
+	scaled := budgetScaled || (budget > 0 && pixels >= budget*97/100 && scale > 0 && scale < nominal)
+	entry := displayCanvasStatus{
+		Source:       source,
+		Preset:       preset,
+		Width:        width,
+		Height:       height,
+		Scale:        scale,
+		Pixels:       pixels,
+		PixelBudget:  budget,
+		BudgetScaled: scaled,
+		UpdatedAt:    time.Now(),
+	}
+	s.displayCanvasesMu.Lock()
+	if s.displayCanvases == nil {
+		s.displayCanvases = map[string]displayCanvasStatus{}
+	}
+	s.displayCanvases[source] = entry
+	s.activeDisplaySource = source
+	s.displayCanvasesMu.Unlock()
+}
+
+func (s *Server) activeDisplayCanvas(running bool) *displayCanvasStatus {
+	s.displayCanvasesMu.Lock()
+	defer s.displayCanvasesMu.Unlock()
+	if !running {
+		clear(s.displayCanvases)
+		s.activeDisplaySource = ""
+		return nil
+	}
+	if len(s.displayCanvases) == 0 {
+		return nil
+	}
+	if s.activeDisplaySource != "" {
+		if entry, ok := s.displayCanvases[s.activeDisplaySource]; ok {
+			copyEntry := entry
+			return &copyEntry
+		}
+	}
+	var latest displayCanvasStatus
+	for _, entry := range s.displayCanvases {
+		if entry.UpdatedAt.After(latest.UpdatedAt) {
+			latest = entry
+		}
+	}
+	if latest.Width <= 0 || latest.Height <= 0 {
+		return nil
+	}
+	return &latest
+}
+
 func (s *Server) instanceDir() string {
 	if containerenv.Configured(s.profile) {
 		return filepath.Join(s.profile, "state", "container", "environment")
@@ -57,7 +137,8 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 			"recommended_memory_bytes": config.MemoryBytes, "recommended_cpus": config.CPUs,
 			"configured_memory_bytes": state.MemoryBytes, "configured_cpus": state.CPUs,
 			"resources_verified": state.ResourcesVerified, "resource_error": state.ResourceError, "pids_limit": state.PIDs,
-			"restart_required": false, "observation": nil})
+			"restart_required": false, "observation": nil,
+			"display": s.activeDisplayCanvas(state.Running)})
 		return
 	}
 	a, err := cage.LoadResourceAllocation(s.configPath)
@@ -86,6 +167,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	maxMemory, maxCPUs := cage.ResourceLimits()
 	recommendedMemory := cage.AutomaticMemoryGiB(maxMemory, sample)
+	recommendedCPUs := cage.AutomaticCPUs(maxCPUs)
 	maximum, configuredCPUs, configuredDiskBytes := s.configuredInstanceResources()
 	var observation *cage.ResourceStatus
 	status, err := cage.ReadResourceStatus(s.instanceDir())
@@ -132,7 +214,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"max_memory_gib": maxMemory, "max_cpus": maxCPUs,
 		"min_disk_gib": minDiskGiB, "max_disk_gib": maxDiskGiB,
 		"resource_error":           allocationError,
-		"recommended_memory_bytes": uint64(recommendedMemory) << 30, "recommended_cpus": maxCPUs,
+		"recommended_memory_bytes": uint64(recommendedMemory) << 30, "recommended_cpus": recommendedCPUs,
 		"recommended_disk_bytes":  uint64(cage.DefaultDiskGiB) << 30,
 		"configured_memory_bytes": maximum, "configured_cpus": configuredCPUs,
 		"configured_disk_bytes":     configuredDiskBytes,
@@ -140,6 +222,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"disk_change_pending":       diskChanged,
 		"restart_required":          running && (maximum != int64(memory)<<30 || configuredCPUs != cpus || diskChanged || observation == nil),
 		"observation":               observation,
+		"display":                   s.activeDisplayCanvas(running),
 	})
 }
 

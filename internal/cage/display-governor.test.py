@@ -46,6 +46,30 @@ class PolicyTests(unittest.TestCase):
         self.assertAlmostEqual(governor.next_change(10), 170)
         self.assertIsNone(governor.next_change(500))
 
+    def test_hidden_display_uses_lowest_rate_and_no_timer_wakeups(self):
+        self.assertEqual(governor.HIDDEN_RATE, 1)
+        self.assertEqual(governor.target_rate(0, visible=False), governor.HIDDEN_RATE)
+        self.assertEqual(governor.target_rate(5, visible=False), governor.HIDDEN_RATE)
+        self.assertIsNone(governor.next_change(0, visible=False))
+        self.assertEqual(governor.target_rate(0, visible=True), 60)
+
+    def test_activity_socket_parses_hide_and_show_visibility_commands(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
+            path = temp + '/run/v.sock'
+            os.makedirs(os.path.dirname(path))
+            activity = governor.Activity(path)
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(path)
+            client.sendall(b'hide\n')
+            self.assertEqual(activity.poll(), (False, False))
+            client.sendall(b'show\n')
+            self.assertEqual(activity.poll(), (False, True))
+            client.sendall(b'\n')
+            self.assertEqual(activity.poll(), (True, None))
+            client.close()
+            activity.poll()
+            activity.listener.close()
+
     def test_only_its_own_modes_are_governed(self):
         self.assertTrue(governor.governed('fps30-2339x1368'))
         # Size owners keep, match and delete these names themselves.

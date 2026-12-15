@@ -426,9 +426,10 @@ func validDisplayDensity(scale float64) bool {
 
 // A viewer's request for its pane: pixels, and the density to render them at.
 type displaySize struct {
-	Width  int     `json:"width"`
-	Height int     `json:"height"`
-	Scale  float64 `json:"scale"`
+	Width        int     `json:"width"`
+	Height       int     `json:"height"`
+	Scale        float64 `json:"scale"`
+	BudgetScaled bool    `json:"budget_scaled,omitempty"`
 }
 
 // readDisplaySize validates the request and formats its density for the guest
@@ -472,6 +473,7 @@ func (s *Server) claudeDesktopResize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Claude Desktop 画面尺寸未能调整", 502)
 		return
 	}
+	s.recordDisplayCanvas("claude-desktop", input.Width, input.Height, input.Scale, input.BudgetScaled)
 	displayResizeReply(w, input, scale, output)
 }
 
